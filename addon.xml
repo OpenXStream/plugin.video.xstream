@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<addon id="plugin.video.xstream" name="xStream" version="2026.11.06" provider-name="Modded by Akisame">
+<addon id="plugin.video.xstream" name="xStream" version="2026.12.11" provider-name="Modded by Akisame">
 	<requires>
 		<import addon="xbmc.addon" version="21.0.0"/>
 		<import addon="xbmc.python" version="3.0.1"/>
-		<import addon="script.module.requests"/>
+		<import addon="script.module.certifi"/>
 		<import addon="script.module.resolveurl"/>
 		<import addon="inputstream.adaptive"/>
 	</requires>
@@ -16,8 +16,8 @@
 		<summary lang="en_GB">xStream</summary>
 		<description lang="de">xStream ist ein Video-Addon für Kodi. xStream dient als Suchmaschine für Filme und Serien auf verschiedenen Webseiten.</description>
 		<description lang="en_GB">xStream is a video add-on for Kodi. xStream serves as a search engine for films and series on various websites.</description>
-		<disclaimer lang="de">Sie können dieses Video Addon gerne verwenden. Der bereitgestellte Inhalt der Webseiten steht in keinem Bezug zu xStream oder den Entwicklern! Weitere Informationen finden Sie in unserer Wiki und FaQ.</disclaimer>
-		<disclaimer lang="en_GB">You are welcome to use this video addon. The content provided on the websites has no connection to xStream or the developers! For more information, see our Wiki and FaQ.</disclaimer>
+		<disclaimer lang="de">Du kannst dieses Video-Addon gerne verwenden. Der bereitgestellte Inhalt der Webseiten steht in keinem Bezug zu xStream oder den Entwicklern!</disclaimer>
+		<disclaimer lang="en_GB">You are welcome to use this video addon. The content provided on the websites has no connection to xStream or the developers!</disclaimer>
 		<language>de en</language>
 		<platform>all</platform>
 		<license>GNU GENERAL PUBLIC LICENSE Version 3, 29 June 2007</license>

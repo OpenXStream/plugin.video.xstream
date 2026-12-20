@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 # Python 3
 #
-# 24.01.23 - Heptamer: Korrektur getpriorities (nun werden alle Hoster gelesen und sortiert)
-# 22.12.24 - Heptamer: m3u8 und mpd Files - MimeType für native Kodi Wiedergabe
+# Heptamer: Korrektur getpriorities (nun werden alle Hoster gelesen und sortiert)
+# Heptamer: m3u8 und mpd Files - MimeType für native Kodi Wiedergabe
 
 import re
 
@@ -11,6 +11,7 @@ import xbmcgui
 import xbmcplugin
 from resources.lib.handler.parameterHandler import ParameterHandler
 from resources.lib.handler.requestHandler import quietWindows
+from resources.lib.handler.pluginHandler import loadSite, siteFunction
 from resources.lib.gui.guiElement import cGuiElement
 from resources.lib.gui.gui import cGui
 from resources.lib.config import cConfig
@@ -43,24 +44,16 @@ class cHosterGui:
         self._gemeldet = False  # eine Hoster-Meldung (_melden) kam in diesem Lauf schon
 
     def _melden(self, iText, iSeconds):
-        # Hoster-Meldung als Einblendung, mit Merker fuer streamAuto: hat am Ende kein Hoster gespielt und kam bis dahin
-        # keine Meldung, sagt streamAuto es einmal (30141). Bis zum 02.11.2026 blieb xStream stumm, wenn jede Hosterlink-
-        # Funktion ohne Link zurueckkam (toter Hoster, stiller Abruf) — der Nutzer sah nur Kodis eigenes Fenster
-        # „Wiedergabe fehlgeschlagen" (02.11.2026 nachgestellt).
+        # Hoster-Meldung als Einblendung, mit Merker fuer streamAuto: hat am Ende kein Hoster gespielt und kam
+        # bis dahin keine Meldung, sagt streamAuto es einmal (30141) — sonst bliebe xStream stumm, wenn jede
+        # Hosterlink-Funktion ohne Link zurueckkam, und der Nutzer saehe nur Kodis eigenes Fenster.
         self._gemeldet = True
         cGui().showError('xStream', cConfig().getLocalizedString(iText), iSeconds)
 
     def _resolveWithCaptcha(self, resolver, mediaUrl):
-        # Normalfall ist ein einziger resolve()-Aufruf. Steht auf der
-        # Hoster-Seite ein Gate, das ResolveURL nicht kennt (Cloudflare Turnstile
-        # bei Dropload/dr0pstream seit 09/2026 — in reinem Python nicht loesbar),
-        # findet es dort keinen Stream. Dann prueft clear_gate (die Gate-Muster
-        # in captcha_schemas.py) die Seite EINMAL, raeumt das erkannte Gate, und
-        # _resolveAfterCaptcha loest neu auf (hoechstens zwei Abrufe, kein
-        # zweites Gate); das Freigabe-Cookie liegt danach im Jar von ResolveURLs
-        # Net, deshalb bekommt der unveraenderte Resolver die Playerseite. Ohne
-        # Schalter oder hinterlegten Schluessel kostet der Weg nichts, dann wird
-        # die Seite nicht geladen.
+        # Normalfall ist ein resolve()-Aufruf. Steht auf der Hoster-Seite ein Gate, das ResolveURL nicht kennt
+        # (Cloudflare Turnstile), prueft clear_gate (Muster in captcha_schemas.py) die Seite EINMAL und raeumt es,
+        # _resolveAfterCaptcha loest neu auf (Freigabe-Cookie im Jar von ResolveURLs Net); ohne Schluessel kein Abruf.
         try:
             link = resolver.resolve(mediaUrl)
         except resolver.resolver.ResolverError:
@@ -72,10 +65,8 @@ class cHosterGui:
         return link
 
     def _resolveAfterCaptcha(self, resolver, mediaUrl):
-        # Nach dem Raeumen liefert die Hoster-Seite den Player nicht immer beim
-        # ERSTEN Abruf, obwohl das Freigabe-Cookie sitzt (gemessen 08.09.2026:
-        # derselbe Aufruf mal Formular, mal Player). Ein zweiter Versuch kostet
-        # keine weitere Captcha-Loesung, nur einen Seitenabruf.
+        # Nach dem Raeumen liefert die Hoster-Seite den Player nicht immer beim ERSTEN Abruf, obwohl das Freigabe-
+        # Cookie sitzt; ein zweiter Versuch kostet keine weitere Captcha-Loesung, nur einen Seitenabruf.
         try:
             link = resolver.resolve(mediaUrl)
         except resolver.resolver.ResolverError:
@@ -85,40 +76,22 @@ class cHosterGui:
         return resolver.resolve(mediaUrl)
 
     def _hosterLink(self, function, link):
-        # Die Hosterlink-Funktion der Site (getHosterUrl). Bei filmo, aniworld, serienstream und burningseries
-        # ruft sie selbst ab (Weiterleitung, Token); scheitert so ein Abruf, liefert sie keinen Link, und
-        # _getInfoAndResolve meldet das mit EINER Einblendung (30134); liefert eine Site gar nichts, bleibt der Hoster
-        # still, und streamAuto sagt es am Ende einmal, wenn keiner gespielt hat. Das Fehlerfenster des requestHandlers
-        # (Adresse + Fehlertext) bleibt hier deshalb aus — es stand sonst zusaetzlich da und blockierte im
-        # Auto-Modus je totem Hoster einmal (filmo 26.10.2026: zwei VOE-Links, zwei Fenster); die Adresse steht
-        # weiter im Log. Seitenabrufe davor (Hosterliste) laufen weiter mit Fenster.
+        # Die Hosterlink-Funktion der Site (getHosterUrl); manche rufen selbst ab (Weiterleitung, Token). Scheitert
+        # das, meldet _getInfoAndResolve EINE Einblendung (30134), bei gar keiner Rueckgabe streamAuto am Ende einmal;
+        # das Fehlerfenster des requestHandlers bleibt hier aus (blockierte je totem Hoster), die Adresse steht im Log.
         with quietWindows():
             return function(link)
 
     def _getInfoAndResolve(self, siteResult):
         params = ParameterHandler()
-        mediaUrl = params.getValue('sMediaUrl')
         fileName = params.getValue('MovieTitle')
+        # Der Link kommt allein aus dem Ergebnis der Site (streamUrl).
+        mediaUrl = siteResult.get('streamUrl', False) if siteResult else False
         try:
-            try:
-                import resolveurl as resolver
-            except:
-                import urlresolver as resolver
-            if siteResult:
-                mediaUrl = siteResult.get('streamUrl', False)
-                mediaId = siteResult.get('streamID', False)
-                if mediaUrl:
-                    logger.info('-> [hoster]: resolve: ' + mediaUrl)
-                    link = mediaUrl if siteResult['resolved'] else self._resolveWithCaptcha(resolver, mediaUrl)
-                elif mediaId:
-                    logger.info('-> [hoster]: resolve: hoster: %s - mediaID: %s' % (siteResult['host'], mediaId))
-                    link = resolver.HostedMediaFile(host=siteResult['host'].lower(), media_id=mediaId).resolve()
-                else:
-                    self._melden(30134, 5)
-                    return False
-            elif mediaUrl:
+            import resolveurl as resolver
+            if mediaUrl:
                 logger.info('-> [hoster]: resolve: ' + mediaUrl)
-                link = self._resolveWithCaptcha(resolver, mediaUrl)
+                link = mediaUrl if siteResult['resolved'] else self._resolveWithCaptcha(resolver, mediaUrl)
             else:
                 self._melden(30134, 5)
                 return False
@@ -127,19 +100,15 @@ class cHosterGui:
             self._melden(30135, 7)
             return False
         if link is False:
-            # ResolveURL liefert False OHNE ResolverError, wenn kein Resolver auf die
-            # Adresse passt (z.B. eine neue Hoster-Domain, die Gujal noch nicht kennt)
-            # oder der zustaendige Resolver ohne Ausnahme leer ausgeht. Frueher blieb
-            # das komplett stumm: der Nutzer klickte und es passierte sichtbar nichts
-            # (01.09.2026, filmpalast/VIDARA auf einer Spiegeldomain). Gleiche
-            # Einblendung wie beim ResolverError, damit der Auto-Weg wie bisher je
-            # totem Hoster nur eine Einblendung zeigt und kein Fenster.
+            # ResolveURL liefert False OHNE ResolverError, wenn kein Resolver auf die Adresse passt (neue
+            # Hoster-Domain) oder der zustaendige leer ausgeht: dieselbe Einblendung wie beim ResolverError, damit
+            # der Auto-Weg je totem Hoster nur eine Einblendung zeigt und kein Fenster.
             logger.error('-> [hoster]: no resolver result for %s' % mediaUrl)
             bKnown = bool(mediaUrl) and resolver.HostedMediaFile(url=mediaUrl).valid_url()
             self._melden(30135 if bKnown else 30144, 7)
             return False
         if link is not False:
-            data = {'title': fileName, 'season': params.getValue('season'), 'episode': params.getValue('episode'), 'showTitle': params.getValue('TVShowTitle'), 'thumb': params.getValue('thumb'), 'link': link, 'imdb_id': params.getValue('imdb_id'), 'tmdb_id': params.getValue('tmdbID'), 'year': params.getValue('year'), 'mediaType': params.getValue('mediaType')}
+            data = {'title': fileName, 'season': params.getValue('season'), 'episode': params.getValue('episode'), 'showTitle': params.getValue('TVShowTitle'), 'thumb': params.getValue('thumb'), 'link': link, 'tmdb_id': params.getValue('tmdbID'), 'year': params.getValue('year'), 'mediaType': params.getValue('mediaType')}
             return data
         return False
 
@@ -148,9 +117,8 @@ class cHosterGui:
         data = self._getInfoAndResolve(siteResult)
         if not data:
             return False
-        # Vorab-Abruf der Stream-Adresse (player.probeStream, seit dem 05.11.2026): antwortet
-        # sie nicht, startet der Player nicht — eine Einblendung statt Kodis Wartezeit, im
-        # Auto-Modus kommt der naechste Hoster; das Fortschrittsfenster bleibt solange offen.
+        # Vorab-Abruf der Stream-Adresse (player.probeStream): antwortet sie nicht, startet der Player nicht — eine
+        # Einblendung statt Kodis Wartezeit, im Auto-Modus der naechste Hoster; das Fortschrittsfenster bleibt offen.
         bAnswered, head = probeStream(data['link'])
         if not bAnswered:
             self._melden(30921, 7)
@@ -181,16 +149,12 @@ class cHosterGui:
 
         list_item.setProperty('IsPlayable', 'true')
         if self._attempts:
-            # Ausweich-Hoster im Auto-Modus: Kodis Fenster "Wiedergabe nicht
-            # moeglich" des vorigen Hosters hat streamAuto schon geschlossen;
-            # hier noch einmal, falls Kodi es erst danach gezeichnet hat — es
-            # bliebe sonst vor der neuen Wiedergabe stehen, bis der Nutzer OK
-            # drueckt.
+            # Ausweich-Hoster im Auto-Modus: Kodis Fenster "Wiedergabe nicht moeglich"
+            # des vorigen Hosters hat streamAuto schon geschlossen; hier noch einmal, falls
+            # Kodi es erst danach gezeichnet hat (es bliebe sonst bis zum OK stehen).
             xbmc.executebuiltin('Dialog.Close(okdialog,true)')
-        # Den Plugin-Handle nimmt Kodi nur EINMAL an: nach dem ersten
-        # setResolvedUrl gibt er ihn frei, jeder weitere Aufruf verpufft ohne
-        # Meldung, und startPlayer() wartete dann vergeblich. Jeder weitere
-        # Hoster startet deshalb direkt ueber den Player.
+        # Den Plugin-Handle nimmt Kodi nur EINMAL an (danach verpufft setResolvedUrl ohne Meldung, startPlayer()
+        # wartete vergeblich) — jeder weitere Hoster startet deshalb direkt ueber den Player.
         if cGui().pluginHandle > 0 and not self._attempts:
             xbmcplugin.setResolvedUrl(cGui().pluginHandle, True, list_item)
         else:
@@ -224,27 +188,16 @@ class cHosterGui:
                 try:
                     vtag.setEpisode(int(data['episode']))
                 except: pass
-        # Jahr, IMDb- und TMDB-ID setzen: wer die IDs der Wiedergabe liest, findet den Titel damit
-        # direkt (mdblist und OpenSubtitles laut Heptamers Changelog vom 01.11.2026). Trakt liest
-        # bei Plugin-Wiedergaben keine IDs, nur Titel, Jahr, Staffel und Folge (script.trakt,
-        # kodiUtilities.getInfoLabelDetails, Master f8f4ad9 vom 26.10.2026, gelesen 01.11.2026).
-        # Die IMDb-ID bleibt die Standard-ID: VideoPlayer.IMDBNumber liefert die Standard-ID, mit
-        # TMDB als Standard stuende dort eine TMDB-Nummer (Kodi 21.3 VideoGUIInfo.cpp und
-        # VideoInfoTag.cpp, gelesen 01.11.2026).
+        # Jahr und TMDB-ID setzen: wer die IDs der Wiedergabe liest (mdblist, OpenSubtitles), findet den Titel
+        # direkt; Trakt liest bei Plugin-Wiedergaben nur Titel, Jahr, Staffel und Folge (script.trakt). Nicht als
+        # Standard-ID: VideoPlayer.IMDBNumber liefert die Standard-ID (Kodi-Quelle VideoGUIInfo.cpp, VideoInfoTag.cpp).
         if data.get('year'):
             try:
                 vtag.setYear(int(data['year']))
             except: pass
-        if data.get('imdb_id'):
-            try:
-                vtag.setUniqueID(str(data['imdb_id']), 'imdb', True)
-            except: pass
-        # Die TMDB-ID kommt als Parameter tmdbID mit, wenn der Eintrag eine traegt (TMDB Infos
-        # laden) — keine eigene TMDB-Abfrage. Gesetzt wird sie nur, wo sie sicher zum Titel
-        # gehoert: beim Film seine eigene (geerbte nimmt gui.__createItemUrl Filmen und Serien
-        # ab), bei der Folge einer echten Staffel die ID der Serie, wie bei Heptamer. Ohne
-        # Staffel (Staffel 0, Specials) passt die Zaehlung der Seite nicht sicher zu TMDB. Die Staffel kommt als
-        # Text; '0' ist nicht leer und lief bis zum 02.11.2026 deshalb als „mit Staffel" durch.
+        # Die TMDB-ID kommt als Parameter tmdbID mit, wenn der Eintrag eine traegt (keine eigene Abfrage) —
+        # gesetzt nur, wo sie sicher zum Titel gehoert: beim Film seine eigene, bei der Folge einer echten Staffel
+        # die der Serie; Staffel 0 (Specials) passt nicht sicher zu TMDB, und '0' kommt als Text, nicht leer.
         sMediaType = vtag.getMediaType()
         sSeason = str(data.get('season') or '')
         if data.get('tmdb_id') and (sMediaType == 'movie' or (sMediaType == 'episode' and sSeason.isdecimal() and int(sSeason) > 0)):
@@ -253,25 +206,9 @@ class cHosterGui:
             except: pass
 
     def _dedupeHosters(self, hosterList):
-        """Doppelte Hoster-Eintraege entfernen — zentral fuer ALLE Sites.
-
-        Greift unabhaengig davon, ob eine Site meinecloud nutzt: Dubletten
-        entstehen auch wenn eine Site denselben Link zweimal im HTML listet.
-        Reihenfolge bleibt erhalten — der erste Treffer gewinnt.
-
-        Vergleichsschluessel = normalisierte URL + Hoster-Name + Sprache:
-        gleiche Adresse bei anderem Hoster-Namen oder anderer Sprache ist
-        keine Dublette. Die fruehere Begruendung, aniworld/serienstream
-        truegen fuer alle Hoster einer Folge dasselbe Weiterleitungsziel,
-        trifft heute nicht zu (gemessen 14.10.2026: eine aniworld-Folge
-        12 Hoster mit 12 verschiedenen Zielen, serienstream 3 mit 3) — der
-        Schluessel bleibt so, weil er mit eigenen Zielen nichts kostet.
-        Schema-normalisiert (//host/x == https://host/x), damit dieselbe
-        Datei aus zwei Quellen mit gleichem Namen als eine zaehlt.
-
-        Verschiedene Links beim selben Hoster (andere Media-ID) bleiben
-        bewusst stehen: das sind eigene Uploads und dienen als Ausweich-
-        moeglichkeit wenn einer tot ist.
+        """Doppelte Hoster-Eintraege entfernen — zentral fuer ALLE Sites, der erste Treffer gewinnt. Schluessel =
+        schema-normalisierte URL + Hoster-Name + Sprache (andere Namen oder Sprachen sind keine Dubletten);
+        verschiedene Links beim selben Hoster bleiben bewusst stehen: eigene Uploads, Ausweich bei einem toten.
         """
         seen = set()
         result = []
@@ -302,10 +239,7 @@ class cHosterGui:
         ranking = []
 
         # Import resolver module once (Python caches modules, re-importing in loop has no effect)
-        try:
-            import resolveurl as resolver_module
-        except:
-            import urlresolver as resolver_module
+        import resolveurl as resolver_module
 
         for hoster in hosterList:
             # accept hoster which is marked as resolveable by sitePlugin
@@ -375,8 +309,12 @@ class cHosterGui:
         self.dialog = xbmcgui.DialogProgress()
         self.dialog.create('xStream', cConfig().getLocalizedString(30138))
         self.dialog.update(5, cConfig().getLocalizedString(30139))
-        plugin = __import__(siteName, globals(), locals())
-        function = getattr(plugin, function)
+        # Site, Funktion und Adresse kommen aus der Plugin-Adresse — dieselbe Pruefung wie im Listen-Weg
+        plugin = loadSite(siteName)
+        function = siteFunction(plugin, function)
+        if function is None:
+            self.dialog.close()
+            return
         self.dialog.update(10, cConfig().getLocalizedString(30140))
         if url:
             siteResult = self._hosterLink(function, url)  # Hoster-Eintrag der Listenansicht
@@ -403,17 +341,15 @@ class cHosterGui:
             siteResult = self._dedupeHosters(siteResult)
 
             self.dialog.update(60, cConfig().getLocalizedString(30143))
-            # Hoster-Liste immer pruefen und sortieren. Das war frueher das
-            # Setting 'presortHoster' (Default an); im Auto-Modus lief die
-            # Sortierung ohnehin immer, jetzt ist das Verhalten ueberall gleich.
+            # Hoster-Liste immer pruefen und sortieren — im Auto-Modus lief die
+            # Sortierung ohnehin immer, das Verhalten ist ueberall gleich.
             siteResult = self.__getPriorities(siteResult)
             if not siteResult:
                 self.dialog.close()
                 cGui().showInfo('xStream', cConfig().getLocalizedString(30144))
                 return False
             self.dialog.update(90)
-            # Ungekuerzt: die Einstellung „Max Hoster Eintraege" (nur Liste und Dialog, Standard 100, die laengsten Listen
-            # haben rund 8 Hoster) gibt es seit dem 01.11.2026 nicht mehr (so entschieden) — die besten stehen nach der Sortierung oben
+            # Ungekuerzt: es gibt keine Hoster-Grenze, die besten stehen nach der Sortierung oben
             if cConfig().getSetting('hosterSelect') == 'List':
                 self.showHosterFolder(siteResult, siteName, functionName)
                 return
@@ -440,14 +376,9 @@ class cHosterGui:
         self.dialog = xbmcgui.DialogProgress()
         self.dialog.create('xStream', cConfig().getLocalizedString(30145))
         self.dialog.update(95, cConfig().getLocalizedString(30146))
-        # ResolveURL reicht beim LETZTEN Resolver seiner Liste die Original-Exception
-        # durch (hmf.py: log + raise) statt sie in einen ResolverError zu wandeln.
-        # Ohne dieses Netz landet z.B. ein urllib HTTPError als Kodi-Skriptfehler
-        # beim Nutzer. Bewusst NUR hier und nicht in _getInfoAndResolve: der
-        # Auto-Weg (streamAuto -> __autoEnqueue) faengt selbst ab und probiert den
-        # naechsten Hoster - dort wuerde eine Meldung je totem Hoster aufpoppen.
-        # Es gibt nur noch Abspielen: playMode 'enqueue' (Zur Abspielliste hinzufuegen) ist seit dem
-        # 01.11.2026 raus, ein Aufruf aus einem noch zwischengespeicherten Kontextmenue spielt deshalb ab.
+        # ResolveURL reicht beim LETZTEN Resolver seiner Liste die Original-Exception durch (hmf.py: log + raise):
+        # ohne dieses Netz landete z.B. ein urllib HTTPError als Skriptfehler beim Nutzer. NUR hier — der Auto-Weg
+        # faengt selbst ab und probiert den naechsten Hoster. Es gibt nur noch Abspielen (kein playMode 'enqueue').
         try:
             self.play(siteResult)
         except Exception as e:
@@ -464,8 +395,11 @@ class cHosterGui:
         self.dialog = xbmcgui.DialogProgress()
         self.dialog.create('xStream', cConfig().getLocalizedString(30138))
         self.dialog.update(5, cConfig().getLocalizedString(30139))
-        plugin = __import__(siteName, globals(), locals())
-        function = getattr(plugin, function)
+        plugin = loadSite(siteName)
+        function = siteFunction(plugin, function)
+        if function is None:
+            self.dialog.close()
+            return False
         self.dialog.update(10, cConfig().getLocalizedString(30140))
         siteResult = function()
         if not siteResult:
@@ -490,29 +424,27 @@ class cHosterGui:
                 self.dialog.close()
                 cGui().showInfo('xStream', cConfig().getLocalizedString(30144))
                 return False
-            # Im Auto-Modus wird BEWUSST nicht gekuerzt (schon vor dem Ausbau von maxHoster): er probiert
-            # die Hoster der Reihe nach durch bis einer spielt, eine Begrenzung
-            # nimmt ihm nur Ausweichkandidaten. Die frueher hier stehende Kuerzung
-            # war ohnehin wirkungslos - sie traf siteResult, durchlaufen wird hosters.
+            # Im Auto-Modus wird BEWUSST nicht gekuerzt: er probiert die Hoster der Reihe nach
+            # durch, bis einer spielt — eine Begrenzung naehme ihm nur Ausweichkandidaten.
             check = False
             self.dialog.create('xStream', cConfig().getLocalizedString(30147))
             total = len(hosters)
             for count, hoster in enumerate(hosters):
                 if self.dialog.iscanceled() or xbmc.Monitor().abortRequested() or check: return
                 if self._attempts:
-                    # Ein Hoster wurde schon an den Player uebergeben und ist
-                    # durchgefallen. Liess sich seine Adresse nicht oeffnen,
-                    # zeigt Kodi das Fenster "Wiedergabe nicht moeglich" und
-                    # wartet auf OK. Weil noch ein Hoster folgt, geht es sofort
-                    # zu und blitzt nur kurz auf; play() schliesst es vor der
-                    # Uebergabe ein zweites Mal, falls Kodi es erst nach diesem
-                    # Aufruf zeichnet. Nach dem letzten Hoster bleibt es stehen.
+                    # Ein Hoster ist am Player durchgefallen: Kodis Fenster "Wiedergabe nicht
+                    # moeglich" geht sofort zu, weil noch einer folgt; play() schliesst es vor der
+                    # Uebergabe ein zweites Mal. Nach dem letzten Hoster bleibt es stehen.
                     xbmc.executebuiltin('Dialog.Close(okdialog,true)')
                 percent = (count + 1) * 100 // total
                 try:
                     logger.info('-> [hoster]: try hoster %s' % hoster['name'])
-                    self.dialog.create('xStream', cConfig().getLocalizedString(30147))
-                    self.dialog.update(percent, cConfig().getLocalizedString(30147) + ' %s' % hoster['name'])
+                    # Den vollen Text EINMAL bauen und create wie update damit fuettern: zwei Textwechsel
+                    # direkt hintereinander verlor Kodi manchmal den zweiten (die Marke "geaendert" loescht
+                    # es erst nach dem Zeichnen; Kodi-Quelle GUIDialogBoxBase::Process, GUIControl::DoProcess).
+                    sText = cConfig().getLocalizedString(30147) + ' %s' % hoster['name']
+                    self.dialog.create('xStream', sText)
+                    self.dialog.update(percent, sText)
                     function = getattr(plugin, functionName)
                     siteResult = self._hosterLink(function, hoster['link'])
                     check = self.__autoEnqueue(siteResult, playMode)
@@ -521,10 +453,9 @@ class cHosterGui:
                 except:
                     self.dialog.update(percent, cConfig().getLocalizedString(30148) % hoster['name'])
                     logger.error('-> [hoster]: playback with hoster %s failed' % hoster['name'])
-            # Kein Hoster hat gespielt. Kam ein Hoster bis zum Player, steht Kodis Fenster „Wiedergabe nicht moeglich" (oben);
-            # gab es je totem Hoster eine Einblendung (_melden) oder eine des requestHandlers, reicht das. Blieb alles
-            # still — jede Hosterlink-Funktion kam ohne Link zurueck —, sagt es diese eine Einblendung; Kodi zeigt fuer
-            # den nicht aufgeloesten Eintrag danach sein eigenes Fenster (seit dem 02.11.2026).
+            # Kein Hoster hat gespielt. Kam einer bis zum Player, steht Kodis Fenster (oben); gab es je totem Hoster
+            # eine Einblendung, reicht das. Blieb alles still (jede Hosterlink-Funktion ohne Link), sagt es diese eine
+            # Einblendung; Kodi zeigt danach fuer den nicht aufgeloesten Eintrag sein eigenes Fenster.
             self.dialog.close()
             if not self._attempts and not self._gemeldet:
                 cGui().showInfo('xStream', cConfig().getLocalizedString(30141))
@@ -568,18 +499,16 @@ class cHosterGui:
             else:
                 name = hoster['name']
             oGuiElement = cGuiElement(name, siteName, functionName)
-            oGuiElement.setThumbnail(str(params.getValue('thumb')))
+            # Ohne Cover des Titels kein Bild: gui.createListItem setzt dann das Logo der Seite (kein "False" als Bild)
+            oGuiElement.setThumbnail(params.getValue('thumb') or '')
             params.setParam('url', hoster['link'])
             params.setParam('isHoster', 'true')
             oGui.addFolder(oGuiElement, params, iTotal=total, isHoster=True)
         oGui.setEndOfDirectory()
 
     def __autoEnqueue(self, partList, playMode):
-        # Spielt den Link, den die Hosterlink-Funktion der Site liefert; False laesst streamAuto den
-        # naechsten Hoster nehmen. Weitere Teile eines Mehrteilers kamen bis zum 01.11.2026 in die
-        # Abspielliste — der Weg ist mit „Zur Abspielliste hinzufuegen" raus; jede Site liefert genau
-        # einen Link (alle 16 Hosterlink-Funktionen gezaehlt, 01.11.2026). playMode spielt keine Rolle
-        # mehr, es gibt nur noch Abspielen (siehe stream).
+        # Spielt den Link, den die Hosterlink-Funktion der Site liefert (jede Site liefert genau einen); False
+        # laesst streamAuto den naechsten Hoster nehmen. playMode spielt keine Rolle, es gibt nur Abspielen.
         if not partList:
             return False
         try:

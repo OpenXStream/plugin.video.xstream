@@ -1,22 +1,8 @@
 # -*- coding: utf-8 -*-
 # Python 3
-"""
-vavoo.py - Vavoo Live-TV fuer xStream.
-
-Seit dem 04.11.2026 auf Vavoos eigener Live-Schnittstelle (mhub, zwei
-GET-Abrufe, siehe auth.py). Aufbau:
-  - HTTP ueber xStreams cRequestHandler (keine Abhaengigkeit von 'requests')
-  - Wiedergabe wie in hoster.py: ListItem(path) + HLS-MIME-Typ + Header-Pipe;
-    HLS laeuft ueber InputStream Adaptive, wenn dieses Addon aktiv ist
-    (player.applyIsa), sonst ueber Kodis nativen Player (kein ffmpegdirect)
-  - Das Backend steht in auth.py (Backend-Wechsel nur dort)
-  - Kein Favoriten-System (bewusst weggelassen)
-
-Menueablauf:
-  vavootv (Hauptmenuepunkt)  ->  show_channels (die Sender von GROUP)  ->  play
-
-Cache:
-  - Senderliste von GROUP: 20 min gueltig
+"""vavoo.py - Vavoo Live-TV fuer xStream: Senderliste und Stream-Adresse per GET von Vavoos Live-Schnittstelle,
+Adresse, Abfragen und Kennung aus auth.py (Wechsel des Wegs nur dort). Ablauf vavootv -> show_channels -> play;
+Wiedergabe wie hoster.py, HLS ueber InputStream Adaptive wenn aktiv (player.applyIsa); Senderliste 20 min Cache.
 """
 
 import os
@@ -46,33 +32,26 @@ from resources.lib.vavoo import auth
 
 SITE_NAME = 'vavootv'
 
-API_BASE_URL = auth.BASE_URL
-
-# Die eine Sendergruppe, die das Addon zeigt (seit dem 04.10.2026 nur deutsches
-# Fernsehen, die Laenderliste davor ist raus). Begruendete Ausnahme von der Regel
-# "nichts hartkodieren": der Wert ist die exakte Schreibweise des Gruppenfilters
-# im Katalog des Anbieters, und der Filter achtet auf Gross-/Kleinschreibung ("germany",
-# "GERMANY" und "Deutschland" liefern 0 Sender, gemessen 04.10.2026). Benennt
-# der Anbieter die Gruppe um, kommt beim Klick genau ein Fenster "Keine Sender
-# gefunden", bis dieser Wert nachgezogen ist.
+# Die eine Sendergruppe, die das Addon zeigt (deutsches Fernsehen). Ausnahme von "nichts hartkodieren": der Wert
+# ist die exakte Schreibweise des Gruppenfilters im Katalog, und der Filter achtet auf Gross-/Kleinschreibung. Benennt
+# der Anbieter die Gruppe um, kommt beim Klick "Keine Sender gefunden", bis dieser Wert nachgezogen ist.
 GROUP = "Germany"
+
+# Logo von Vavoo TV (wie im Hauptmenue) fuer jeden Eintrag der Senderliste, auch fuer den Aktualisieren-Eintrag:
+# die Liste zeigt ihr Logo wie die Listen der Seiten (gui.createListItem).
+LOGO = os.path.join(cConfig().getAddonInfo('path'), 'resources', 'art', 'vavoo.png')
 
 # Praefix der Window-Properties (RAM-Ebene des Caches), Namensraum wie der Rest
 # des Addons: xstream.<Bereich>.<Schluessel>. Fenster 10000 teilen sich alle
 # Addons; die Datei-Ebene unter <profile>/vavoo/ bleibt davon unberuehrt.
 PROP_PREFIX = "xstream.vavoo."
 
-# Kein zweiter Versuch nach einem Lese-Timeout (der erste hat schon den
-# Abruf-Timeout des requestHandlers gekostet, Einstellung requestTimeout — ein
-# zweiter verdoppelt nur die Wartezeit, bevor der Nutzer die Meldung sieht) und
-# nicht nach 404/410 (unbekannte Senderkennung bzw. Schnittstelle weg, gemessen
-# 04.11.2026: ein unbekannter Resolve antwortet 404 — da hilft keine Wiederholung).
-# Als Strings, weil getStatus() einen String liefert (seit dem 02.11.2026 in jedem Zweig).
+# Kein zweiter Versuch nach einem Lese-Timeout (-1: der erste hat schon die Frist des requestHandlers gekostet), nach
+# 404 (unbekannte Kennung) und 410 (Schnittstelle weg) — ein zweiter Abruf aendert daran nichts. Als Strings, weil
+# getStatus() einen String liefert.
 NO_RETRY_STATUS = ('-1', '404', '410')
 
-# Kurze Pause vor dem Wiederholungsversuch. Gemessen am 31.08.2026 gegen den
-# Katalog der alten Schnittstelle: 5 Fehlschlaege in 25 Abrufen, davon 4 durch
-# einen sofortigen zweiten Versuch gerettet.
+# Kurze Pause vor dem einen Wiederholungsversuch: ein zweiter Abruf rettet die meisten Aussetzer der Schnittstelle.
 RETRY_DELAY_MS = 500
 
 home = xbmcgui.Window(10000)
@@ -81,11 +60,9 @@ home = xbmcgui.Window(10000)
 _channels_cache = None
 
 
-# Katalog oder Resolve haben nicht geliefert (Status im Text). Erbt von
-# ConnectionError wie frueher, die Aufrufer melden es dem Nutzer selbst — der
-# requestHandler laeuft hier still (ignoreErrors), bis dahin hat niemand geredet.
+# Von ConnectionError geerbt: Aufrufer, die ConnectionError fangen, laufen weiter.
 class VavooRequestError(ConnectionError):
-    """Katalog- oder Resolve-Abruf gescheitert — dem Nutzer noch nicht gemeldet."""
+    """Katalog- oder Resolve-Abruf gescheitert — dem Nutzer noch nicht gemeldet, der Aufrufer meldet."""
 
 
 # =============================================================================
@@ -136,10 +113,8 @@ _legacy_cache_checked = False
 
 
 def _drop_legacy_cache_dir(profile):
-    """Den alten vavoo_cache/-Ordner einmalig entfernen.
-
-    Inhalt ist reiner Cache und wird beim naechsten Abruf in vavoo/ neu
-    angelegt — es geht nichts verloren. Ein Fehler beim Loeschen wird nur geloggt.
+    """Den alten vavoo_cache/-Ordner einmalig entfernen: reiner Cache, wird in vavoo/ neu angelegt. Ein Fehler beim
+    Loeschen wird nur geloggt.
     """
     global _legacy_cache_checked
     if _legacy_cache_checked:
@@ -156,8 +131,7 @@ def _drop_legacy_cache_dir(profile):
 
 
 def _cache_dir():
-    """<profile>/vavoo — der Ordner des Moduls (Senderlisten-Cache; bis zum 04.11.2026 lag hier auch die
-    Geraete-Identity device.json des alten Backends, die bleibt bei Bestandsinstallationen liegen)."""
+    """<profile>/vavoo — Ordner der Senderlisten-Dateien."""
     profile = xbmcvfs.translatePath(cConfig().getAddonInfo('profile'))
     path = os.path.join(profile, 'vavoo')
     if not os.path.exists(path):
@@ -170,13 +144,8 @@ def _cache_dir():
 
 
 def _safe_key(key):
-    """Cache-Schluessel auf unbedenkliche Zeichen reduzieren.
-
-    Der Schluessel traegt den Gruppennamen in der Schreibweise des Anbieters
-    (heute die Konstante GROUP) und landet direkt im Dateinamen; ein
-    Schraegstrich oder eine Punktfolge darin wuerde die Datei ausserhalb des
-    Cache-Ordners ablegen. Auf Windows sind Doppelpunkte und Sternchen als
-    Dateiname ohnehin unzulaessig.
+    """Cache-Schluessel auf unbedenkliche Zeichen reduzieren: der Gruppenname des Anbieters landet im Dateinamen, ein
+    Schraegstrich oder eine Punktfolge legte die Datei ausserhalb des Cache-Ordners ab (Windows: kein : und *).
     """
     return re.sub(r'[^A-Za-z0-9._-]', '_', str(key))
 
@@ -246,23 +215,19 @@ def _clear_cache(key):
 # =============================================================================
 
 def _api_get(url, params, _retry=True):
-    """Katalog- oder Resolve-Endpunkt des Backends (auth.py) per GET abrufen und
-    das JSON auswerten; hoechstens ein Wiederholungsversuch nach kurzer Pause
-    (keiner nach einem Lese-Timeout oder einem 404/410, siehe NO_RETRY_STATUS).
-
-    Gibt das ausgewertete JSON-Objekt zurueck. Wirft VavooRequestError
-    (ConnectionError), wenn das Backend keine brauchbare Antwort liefert.
+    """JSON per GET von der Live-Schnittstelle, mit der Kennung aus auth.py; hoechstens ein Wiederholungsversuch nach
+    kurzer Pause (keiner nach Lese-Timeout, 404 oder 410). Gibt das JSON zurueck; wirft VavooRequestError, wenn
+    nichts kam.
     """
-    oRequest = auth.apply(cRequestHandler(url + '?' + urlencode(params), caching=False, ignoreErrors=True))
-    result = oRequest.requestJson()   # fetch()-Modus des Browser-Profils; None bei Fehler oder ohne JSON
-    status = oRequest.getStatus()
+    oRequest = cRequestHandler(url + '?' + urlencode(params), caching=False, ignoreErrors=True)
+    for key, value in auth.API_HEADERS:
+        oRequest.addHeaderEntry(key, value)
 
-    if not isinstance(result, dict):
-        if _retry and str(status) not in NO_RETRY_STATUS:
-            # Aussetzer auf Serverseite (5xx, 400) oder eine Antwort ohne JSON: ein
-            # zweiter Anlauf lohnt (gemessen 31.08.2026 an der alten Schnittstelle:
-            # 5 Fehlschlaege in 25 Abrufen, 4 davon beim sofortigen zweiten Versuch
-            # durchgekommen); nach einem Timeout nicht (NO_RETRY_STATUS).
+    result = oRequest.requestJson()
+    status = str(oRequest.getStatus())
+
+    if result is None:
+        if _retry and status not in NO_RETRY_STATUS:
             logger.info("[vavoo] catalog/resolve failed (status=%s) — retrying once" % status)
             xbmc.sleep(RETRY_DELAY_MS)
             return _api_get(url, params, _retry=False)
@@ -277,10 +242,8 @@ def _api_get(url, params, _retry=True):
 # =============================================================================
 
 def _normalize_channel_name(name):
-    """Endungen der Stream-Varianten abschneiden, damit Dubletten zusammenfallen.
-
-    Katalog: "RTL .b" / "RTL .c" / "RTL .s" -> "RTL" (14.10.2026, Seite 1: .b 168,
-    .c 99, .s 33)   |   aeltere Form: "RTL (1)" -> "RTL"
+    """Endungen der Stream-Varianten abschneiden, damit Dubletten zusammenfallen: "RTL .b" / "RTL .c" / "RTL .s" ->
+    "RTL", aeltere Form "RTL (1)" -> "RTL".
     """
     normalized = name.strip()
     normalized = re.sub(r'\s+\.[a-zA-Z]+$', '', normalized)
@@ -293,12 +256,12 @@ def _normalize_channel_name(name):
 # =============================================================================
 
 def _fetch_channels_page(group, cursor=None):
-    """Eine einzelne Seite Sender einer Gruppe abrufen (Katalog-API)."""
-    # Eine Seite = 300 Eintraege, weiter geht es ueber nextCursor (Text '300',
-    # '600', ...; die letzte Seite kommt ohne) — gemessen 22.10. und 04.11.2026.
-    params = {auth.GROUP_PARAM: group}
+    """Eine einzelne Seite Sender einer Gruppe abrufen (Katalog der Live-Schnittstelle)."""
+    # 300 Sender je Seite; die erste Seite kommt ohne cursor, weiter geht es ueber nextCursor ('300', '600', ... als
+    # Text), die letzte Seite traegt keinen.
+    params = list(auth.CATALOG_QUERY) + [('filter[group]', group)]
     if cursor is not None:
-        params[auth.CURSOR_PARAM] = cursor
+        params.append(('cursor', cursor))
     return _api_get(auth.CATALOG_URL, params)
 
 
@@ -312,11 +275,16 @@ def _collect_channels(group, channels):
     while page_num < max_pages:
         page_num += 1
         response = _fetch_channels_page(group, cursor)
+        if not isinstance(response, dict):
+            # Der Katalog antwortet als Objekt {features, items, nextCursor}; alles
+            # andere ist keine Senderliste.
+            logger.error("[vavoo] catalog answer is no object (type=%s)" % type(response).__name__)
+            raise VavooRequestError("Catalog without object")
         items = response.get("items")
         if not isinstance(items, list):
             items = []
         next_cursor = response.get("nextCursor")
-        logger.debug("[vavoo] catalog page %d: %d items, nextCursor=%s (group=%s)" % (
+        logger.info("[vavoo] catalog page %d: %d items, nextCursor=%s (group=%s)" % (
             page_num, len(items), next_cursor, group))
         if not items:
             break
@@ -346,14 +314,20 @@ def _collect_channels(group, channels):
         logger.info("[vavoo] hit max pages limit for group '%s'" % group)
 
 
+def _cache_key(group):
+    """Cache-Schluessel der Senderliste: er traegt den Weg aus auth.py, damit nach einem Wechsel die Liste neu geladen
+    wird statt alte Adressen zu zeigen."""
+    return "channels_%s_%s" % (auth.ACTIVE, group)
+
+
 def getchannels_by_group(group):
     """Sender einer Gruppe. Nutzt den 20-min-Datei-Cache und fuellt den globalen Cache."""
     global _channels_cache
 
-    cache_key = "channels_live_%s" % group
+    cache_key = _cache_key(group)
     cached = _get_cache(cache_key)
     if cached:
-        logger.debug("[vavoo] cached channels for '%s' (%s)" % (group, len(cached)))
+        logger.info("[vavoo] cached channels for '%s' (%s)" % (group, len(cached)))
         if _channels_cache is None:
             _channels_cache = {}
         _channels_cache.update(cached)
@@ -364,8 +338,7 @@ def getchannels_by_group(group):
     logger.info("[vavoo] group=%s collected=%d distinct channels" % (group, len(channels)))
 
     # Nur nicht-leere Ergebnisse cachen: eine leere Liste ist ein Fehlschlag
-    # (unbekannter Gruppenname — 200 mit 0 Eintraegen, gemessen 04.11.2026 mit
-    # "germany"), keine echte leere Gruppe.
+    # (unbekannter Gruppenname), keine echte leere Gruppe.
     if channels:
         _set_cache(cache_key, channels, 1200)   # 20 min
 
@@ -378,7 +351,7 @@ def getchannels_by_group(group):
 def refresh_group_cache(group):
     """Sender-Cache einer Gruppe leeren, damit neu abgerufen wird."""
     global _channels_cache
-    _clear_cache("channels_live_%s" % group)
+    _clear_cache(_cache_key(group))
     _channels_cache = None
 
 
@@ -387,46 +360,28 @@ def refresh_group_cache(group):
 # =============================================================================
 
 def _follow_stream_url(url):
-    """Einer aufgeloesten Adresse ueber Weiterleitungen bis zur endgueltigen
-    Stream-Adresse folgen.
-
-    Einfache Zwischen- und Werbeseiten (HTML) werden uebersprungen: ist die
-    Antwort HTML, wird daraus eine .m3u8 gezogen. Nach bestem Bemuehen: sonst
-    bleibt es bei der urspruenglichen Adresse. Gibt (None, headers) zurueck,
-    wenn die Adresse gar nicht antwortet (Timeout, keine Verbindung) oder mit
-    einem Serverfehler (5xx) — siehe den Kommentar an diesem Zweig.
+    """Einer aufgeloesten Adresse ueber Weiterleitungen bis zur Stream-Adresse folgen; einfache Zwischenseiten
+    (HTML) werden uebersprungen (daraus eine .m3u8 ziehen), sonst bleibt die urspruengliche Adresse.
+    (None, headers), wenn die Adresse gar nicht antwortet oder mit 5xx — siehe den Kommentar an diesem Zweig.
     """
-    # Der Abspiel-Kopfsatz: die Browser-Kennung des Profils wie bei den API-Abrufen
-    # (Vorabruf hier, Player ueber die Pipe bzw. die ISA-Properties)
-    stream_headers = {
-        'User-Agent': cRequestHandler.RandomUA(),
-        'Accept': '*/*',
-    }
+    # Vorabruf und Player tragen dieselbe Kennung (auth.PLAY_UA); an den Player gehen dazu die Pipe-Optionen
+    # (Pipe bzw. ISA-Properties).
+    stream_headers = {'User-Agent': auth.PLAY_UA}
+    stream_headers.update(auth.PLAY_OPTIONS)
     try:
         oRequest = cRequestHandler(url, caching=False, ignoreErrors=True)
+        oRequest.addHeaderEntry('User-Agent', auth.PLAY_UA)
         oRequest.addHeaderEntry('Accept', '*/*')
         started = time.time()
         content = oRequest.request()
         status = str(oRequest.getStatus())
-        # Eine Zeile je Vorabruf mit Status und Dauer: das Verhalten der Edge-Server
-        # wechselt stuendlich (ARD auf 193.47.62.157 antwortete am 26.10.2026 fast
-        # den ganzen Vormittag mit 500, zwischendurch mit 200), und nur das Log
-        # zeigt hinterher, ob die Adresse oder der Player gescheitert ist.
+        # Eine Zeile je Vorabruf mit Status und Dauer: das Verhalten der Edge-Server wechselt stuendlich,
+        # nur das Log zeigt hinterher, ob die Adresse oder der Player gescheitert ist.
         logger.info("[vavoo] stream pre-check: status %s after %.1f s" % (status, time.time() - started))
         if content in (ERR_TIMEOUT, ERR_URL) or (content in REQUEST_ERRORS and status.startswith('5')):
-            # Gar keine Antwort (Timeout, keine Verbindung) oder ein Serverfehler:
-            # der Player wuerde an derselben Adresse nur scheitern — mit
-            # InputStream Adaptive bis zu einer halben Minute bei schwarzem Bild,
-            # und ein Stopp in dieser Wartezeit hing bei neueren Kodi-Versionen.
-            # Gemessen 20.10.2026: ein Edge-Server hielt den Abruf 30 s fest und
-            # antwortete dann mit 502, waehrend andere Sender auf demselben
-            # Edge-Server sofort antworteten. Gemessen 26.10.2026: derselbe
-            # Edge-Server antwortete fuer einen Sender stundenlang sofort mit 500
-            # — der Player zeigte dann nur Kodis eigenes Fenster, und nichts sagte,
-            # welchen Stream man nehmen soll. Deshalb zaehlt ein 5xx als keine
-            # Antwort, mit unserer Meldung (30855/30856). 4xx bleibt wie bisher
-            # beim Player, der scheitert daran schnell. Der requestHandler hat
-            # die Adresse schon geloggt.
+            # Gar keine Antwort (Timeout, keine Verbindung) oder ein Serverfehler: der Player scheiterte an derselben
+            # Adresse (mit ISA bis zu einer halben Minute schwarzes Bild, ein Stopp darin hing) — deshalb zaehlt 5xx als
+            # keine Antwort, mit unserer Meldung (30855/30856). 4xx bleibt beim Player, der scheitert daran schnell.
             logger.error("[vavoo] stream address gave no answer (status %s), not starting the player" % status)
             return None, stream_headers
         final_url = oRequest.getRealUrl() or url
@@ -451,13 +406,13 @@ def _follow_stream_url(url):
 def resolve_link(link):
     """Sender-Link zu einem abspielbaren Paar (url, headers) aufloesen; url ist
     None, wenn die Stream-Adresse nicht antwortet (_follow_stream_url)."""
-    # Die Antwort ist ein Objekt {format, live, name, url} (gemessen 22.10. und
-    # 04.11.2026), die Adresse fuehrt per _follow_stream_url zur .m3u8. Referer und
-    # Origin auf die Seite des Backends wie bei einem Browser, der von dort spielt.
-    result = _api_get(auth.RESOLVE_URL, {auth.RESOLVE_PARAM: link})
-    resolved_url = result.get("url")
+    # Die Antwort kommt als Objekt {format, live, name, url}; die Adresse zeigt auf eine HLS-Playlist (eigenes CDN
+    # oder ein Edge-Server), _follow_stream_url ruft sie einmal vorab ab.
+    result = _api_get(auth.RESOLVE_URL, list(auth.RESOLVE_QUERY) + [('url', link)])
+    resolved_url = result.get("url") if isinstance(result, dict) else None
     if not isinstance(resolved_url, str) or not resolved_url.strip():
-        logger.error("[vavoo] resolve without stream address (keys=%s)" % sorted(result))
+        logger.error("[vavoo] resolve without stream address (keys=%s)" % (
+            sorted(result) if isinstance(result, dict) else type(result).__name__))
         raise VavooRequestError("Resolve without url")
     resolve_headers = result.get("headers")
 
@@ -465,8 +420,6 @@ def resolve_link(link):
 
     if isinstance(resolve_headers, dict):
         stream_headers.update(resolve_headers)
-    stream_headers["Referer"] = API_BASE_URL + "/"
-    stream_headers["Origin"] = API_BASE_URL
 
     return final_url, stream_headers
 
@@ -494,7 +447,7 @@ def _select_stream(name, urls):
 def _add_dir(label, isFolder=True, **params):
     """Ordner- bzw. Menueeintrag zum Verzeichnis dieses Aufrufs hinzufuegen."""
     listitem = xbmcgui.ListItem(label)
-    listitem.setArt({'icon': 'DefaultFolder.png'})
+    listitem.setArt({'icon': LOGO, 'thumb': LOGO, 'poster': LOGO})
     try:
         listitem.getVideoInfoTag().setPlot(' ')
     except Exception:
@@ -511,9 +464,8 @@ def show_channels(params):
     try:
         results = getchannels_by_group(group)
     except Exception as e:
-        # Noch hat niemand gemeldet (der requestHandler laeuft still): ohne das
-        # Fenster klickte der Nutzer, und es passierte sichtbar gar nichts
-        # (31.08.2026, Katalog antwortete 400).
+        # Alles andere hat noch niemand gemeldet (der requestHandler laeuft still): ohne das Fenster klickte der
+        # Nutzer, und sichtbar passierte gar nichts.
         logger.error("[vavoo] failed to load channels for %s: %s" % (group, e))
         _error_dialog(_L(30851), _L(30852) % group)
         xbmcplugin.endOfDirectory(_handle(), succeeded=False)
@@ -534,7 +486,7 @@ def show_channels(params):
         count = len(urls)
         title = "%s  (%s)" % (name, count) if count > 1 else name
         listitem = xbmcgui.ListItem(title)
-        listitem.setArt({'icon': 'DefaultTVShows.png'})
+        listitem.setArt({'icon': LOGO, 'thumb': LOGO, 'poster': LOGO})
         try:
             vtag = listitem.getVideoInfoTag()
             vtag.setMediaType('video')
@@ -583,8 +535,7 @@ def refresh_channels(params):
 
 
 # =============================================================================
-# WIEDERGABE  (Kodi-Player; HLS ueber InputStream Adaptive, wenn dieses Addon
-#              aktiv ist — player.applyIsa —, sonst nativ, kein ffmpegdirect)
+# WIEDERGABE  (Kodi-Player; HLS ueber InputStream Adaptive, wenn aktiv — player.applyIsa —, sonst nativ)
 # =============================================================================
 
 def _build_play_path(url, headers):
@@ -665,11 +616,9 @@ def play(params):
 
     xbmcplugin.setResolvedUrl(_handle(), True, listitem)
     if use_isa:
-        # Neueres ISA zeigt ein eigenes, blockierendes Fehlerfenster, solange der
-        # Player noch oeffnet (toter Sender); startPlayer schliesst es. Nur bis
-        # zum ersten Bild warten: ein Warten bis zum Ende der Wiedergabe hielte
-        # beim Umschalten jedes Skript am Leben (gemessen 15.10.2026). Die native
-        # Wiedergabe bleibt wie bisher, ohne Warten.
+        # Neueres ISA zeigt ein eigenes, blockierendes Fehlerfenster, solange der Player noch oeffnet (toter
+        # Sender); startPlayer schliesst es. Nur bis zum ersten Bild warten: bis zum Ende hielte jedes Skript
+        # beim Umschalten am Leben. Die native Wiedergabe bleibt ohne Warten.
         cPlayer().startPlayer(isa=True, untilAv=True)
 
 
@@ -678,11 +627,8 @@ def play(params):
 # =============================================================================
 
 def dispatch(function, params):
-    """Einen vavootv-Rueckruf an die passende Funktion weiterleiten.
-
-    Alles ohne eigenen Zweig landet in der Senderliste: der Hauptmenuepunkt
-    ('load'), alte Favoriten auf 'channelsbycategory' und die frueheren
-    Laender-Funktionen.
+    """Einen vavootv-Rueckruf an die passende Funktion weiterleiten: alles ohne eigenen Zweig (Hauptmenuepunkt 'load',
+    alte Favoriten auf 'channelsbycategory', fruehere Laender-Funktionen) landet in der Senderliste.
     """
     if function == 'refresh_channels':
         refresh_channels(params)

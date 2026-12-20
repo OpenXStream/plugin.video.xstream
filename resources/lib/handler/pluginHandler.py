@@ -3,13 +3,14 @@
 
 import json
 import os
+import re
 import sys
 import time
+import types
 import xbmc
 
 from resources.lib.config import cConfig
 from resources.lib.logger import logger
-from resources.lib import utils
 from resources.lib.handler.requestHandler import cRequestHandler
 from urllib.parse import urlparse
 from xbmcgui import Dialog
@@ -17,55 +18,42 @@ from xbmcvfs import translatePath
 from resources.lib.tools import platform, infoDialog, getDNS, getRepofromAddonsDB
 
 
-# Eigencodes im Statusfeld `plugin_<site>_status`. Es haelt normalerweise den
-# HTTP-Code der Startseite; die Lagen, die KEINEN aussagekraeftigen Code haben,
-# bekommen einen eigenen negativen Wert (kein gueltiger HTTP-Code, deshalb
-# kollisionsfrei). Die Anzeige-Zuordnung steht in STATUS_LABELS darunter.
+# Eigencodes im Statusfeld `plugin_<site>_status`: es haelt sonst den HTTP-Code der Startseite, Lagen OHNE
+# aussagekraeftigen Code bekommen einen negativen Wert (kein HTTP-Code, kollisionsfrei). Anzeige: STATUS_LABELS.
 STATUS_TIMEOUT = '-1'      # Server nimmt an und antwortet nicht (langsam, nicht tot)
 STATUS_DDOS = '-2'         # DDoS-Guard-Sperre erkannt
 STATUS_NO_CONNECT = '-3'   # gar keine Antwort: Verbindungsabbruch, DNS, TLS
 STATUS_CLOUDFLARE = '-4'   # Cloudflare-Challenge erkannt
 STATUS_OFFLINE_DNS = '-5'  # Domain existiert nicht mehr (DNS: Name unbekannt)
+STATUS_CERT = '-6'         # Zertifikat der Gegenseite abgelehnt (falscher Name, unbekannter Aussteller)
+STATUS_WRONG_DOMAIN = '-7' # die Adresse leitet auf eine Sperr- oder Parkseite um (_isWrongDomain)
 STATUS_UNKNOWN = '0'       # unerwarteter Fehler, Lage unbekannt
 
-# Lagen OHNE Antwort der Seite: hier wissen wir nicht, ob die Seite tot ist oder nur
-# gerade nicht durchkam (Netz beim Kodi-Start noch nicht da, erster Kontakt hinter
-# einem Schutzsystem langsam). Nur diese Seiten fragt der Service nach dem Start noch
-# einmal (checkDomain(retry=True), Zeitpunkt in service.py). Alles andere — HTTP-Code,
-# erkannte Sperre, Domain laut DNS weg — ist eine Antwort und bleibt bis zum naechsten
-# Start oder manuellen Check stehen.
+# Lagen OHNE Antwort der Seite (tot oder nur gerade nicht durchgekommen, etwa Netz beim Start noch nicht da): nur
+# diese Seiten fragt der Service nach dem Start noch einmal (checkDomain(retry=True)). Alles andere ist eine Antwort
+# und bleibt bis zum naechsten Start oder Check stehen.
 RETRY_STATUSES = (STATUS_TIMEOUT, STATUS_NO_CONNECT, STATUS_UNKNOWN)
 
-# Anzeige-Tabelle fuer die Eigencodes: Wert -> String-ID des Anzeigetexts. Beide
-# Anzeigen — das Hauptmenue (xstream.py:_siteStatusSuffix) und die Support-Info
-# (__getPluginDataIndex) — lesen diese Tabelle, damit ein neuer Wert nur an EINER
-# Stelle gepflegt wird. Echte HTTP-Codes stehen bewusst nicht drin, die werden
-# nach Bereich bewertet. Farben gibt es bewusst keine (Begruendung bei
-# xstream.py:_statusMarker).
+# Anzeige-Tabelle fuer die Eigencodes: Wert -> String-ID. Hauptmenue (xstream._siteStatusSuffix) und Support-Info
+# (__getPluginDataIndex) lesen sie, ein neuer Wert wird nur hier gepflegt; echte HTTP-Codes werden nach Bereich
+# bewertet. Farben bewusst keine (xstream._statusMarker).
 STATUS_LABELS = {
     STATUS_TIMEOUT:     30872,   # Timeout
     STATUS_DDOS:        30876,   # DDoS-Guard
     STATUS_NO_CONNECT:  30877,   # Verbindungsfehler
     STATUS_CLOUDFLARE:  30869,   # CloudFlare
     STATUS_OFFLINE_DNS: 30870,   # Offline — die Domain gibt es nicht mehr
+    STATUS_CERT:        30923,   # SSL Zertifikatsfehler
+    STATUS_WRONG_DOMAIN: 30870,  # Offline — die Adresse fuehrt auf eine Sperr- oder Parkseite
     STATUS_UNKNOWN:     30879,   # Unbekannter Fehler
 }
 
 ADDON_PATH = translatePath(os.path.join('special://home/addons/', '%s'))
 
 
-# ═══════════════════════════════════════════════════════════════════════
-#   Wrong-Domain-Erkennung
-# ═══════════════════════════════════════════════════════════════════════
-#
-# Domains auf die Sites NICHT redirecten sollen — wenn der Domain-Check
-# einen Redirect dahin sieht, wird der Eintrag verworfen statt gespeichert.
-# Zwei Listen:
-#   - WRONG_DOMAINS_EXACT: nur exakte Domain-Matches (kein Pattern-Block,
-#     verhindert Falsch-Positives wie z.B. "mysite-maps.cc" wo der Substring
-#     in einem legit Hostname auftaucht)
-#   - WRONG_DOMAIN_PATTERNS: Substring-Match — fuer DNS-Block-Familien wo
-#     ALLE Subdomains/Variationen geblockt werden sollen.
+# Wrong-Domain-Erkennung: Domains, auf die Sites NICHT umleiten sollen — sieht der Domain-Check eine Umleitung
+# dahin, wird sie verworfen. WRONG_DOMAINS_EXACT nur exakt (kein Fehltreffer bei "mysite-maps.cc"), dazu
+# WRONG_DOMAIN_PATTERNS als Teilstring fuer DNS-Block-Familien, deren Subdomains alle gesperrt sein sollen.
 
 WRONG_DOMAINS_EXACT = (
     'site-maps.cc',                    # Generischer Stub-Page Redirect
@@ -83,10 +71,8 @@ WRONG_DOMAIN_PATTERNS = (
 
 
 def _isWrongDomain(domain):
-    """Pruefen ob eine Domain als wrongDomain gilt.
-
-    Returns True bei exaktem Match in WRONG_DOMAINS_EXACT oder bei
-    Substring-Match in WRONG_DOMAIN_PATTERNS.
+    """Pruefen ob eine Domain als wrongDomain gilt: True bei exaktem Match in WRONG_DOMAINS_EXACT oder Teilstring in
+    WRONG_DOMAIN_PATTERNS.
     """
     if not domain:
         return False
@@ -98,16 +84,78 @@ def _isWrongDomain(domain):
     return False
 
 
+def _searchAllowed(sSite, sStatus=None):
+    """Urteil des letzten Domain-Checks fuer globale Suche und „Weitere Quellen": nur eine Seite, die geantwortet hat
+    (200 oder Umleitung), nimmt teil — eine tote kostete jede Suche einen requestTimeout. Ein Status ohne Zahl (nie
+    geprueft, geleert) ist keine Aussage. Den Schalter des Nutzers schreibt der Check nicht.
+    """
+    if sStatus is None:
+        sStatus = cConfig().getSetting('plugin_' + sSite + '_status').strip()
+    if sStatus.isdecimal():
+        iStatus = int(sStatus)
+        return iStatus == 200 or 300 <= iStatus < 400
+    return not sStatus.lstrip('-').isdecimal()      # Eigencodes sind negativ: ein Fehler
+
+
+# Zustandswert ohne Definition in der settings.xml: 'true', sobald die Suchschalter eines Bestandsnutzers einmal
+# uebernommen sind (cPluginHandler.checkDomain).
+_SEARCH_TAKEOVER = 'globalSearchTakeover'
+
+
+# Site und Funktion eines Aufrufs stehen in der Plugin-Adresse — und die kann von ausserhalb kommen (.strm-
+# oder Playlist-Datei, Favorit, Fernsteuerung, anderes Addon): geladen wird nur eine Datei aus sites/, gerufen
+# nur eine oeffentliche Funktion, die in dieser Datei selbst steht.
+_SITE_NAME = re.compile(r'[A-Za-z0-9_-]+\Z')
+
+
+def siteFolder():
+    return os.path.join(translatePath(cConfig().getAddonInfo('path')), 'sites')
+
+
+def loadSite(sSiteName):
+    """Das Site-File zum Namen aus der Adresse laden. Ein Name ohne Datei in sites/ endet wie ein alter Favorit auf
+    eine entfernte Seite (ModuleNotFoundError, ohne ein anderes Modul zu laden); nach dem Laden wird der Ort geprueft
+    (ein gleichnamiges Modul weiter vorn im Suchpfad kaeme sonst statt der Site).
+    """
+    sName = str(sSiteName or '')
+    sFile = os.path.join(siteFolder(), sName + '.py')
+    if not _SITE_NAME.match(sName) or not os.path.isfile(sFile):
+        raise ModuleNotFoundError("No module named '%s'" % sName, name=sName)
+    plugin = __import__(sName, globals(), locals())
+    sLoaded = getattr(plugin, '__file__', None) or ''
+    if os.path.normcase(os.path.abspath(sLoaded)) != os.path.normcase(os.path.abspath(sFile)):
+        # derselbe Ort ueber einen anderen Pfad (Verknuepfung im Speicherpfad, Android) ist die Site
+        try:
+            bSame = os.path.samefile(sLoaded, sFile)
+        except (OSError, ValueError):
+            bSame = False
+        if not bSame:
+            raise ModuleNotFoundError("No module named '%s'" % sName, name=sName)
+    return plugin
+
+
+def siteFunction(plugin, sFunction):
+    """Die Funktion zum Namen aus der Adresse, oder None mit einer Zeile im Log: oeffentlich, eine Funktion
+    (`types.FunctionType` — eine Klasse waere auch aufrufbar) und im Modul SELBST definiert, nicht importiert —
+    statt einer Namensliste, die bei jedem neuen Site-File nachgepflegt werden muesste.
+    """
+    sFunction = str(sFunction or '')
+    function = getattr(plugin, sFunction, None)
+    if (function is None or sFunction.startswith('_')
+            or not isinstance(function, types.FunctionType)
+            or getattr(function, '__module__', None) != plugin.__name__):
+        logger.error('Unerlaubte Funktion "%s" fuer Site "%s"' % (sFunction, plugin.__name__))
+        return None
+    return function
+
+
 class cPluginHandler:
     def __init__(self):
         self.rootFolder = translatePath(cConfig().getAddonInfo('path'))
         self.profilePath = translatePath(cConfig().getAddonInfo('profile'))
         self.pluginDBFile = os.path.join(self.profilePath, 'pluginDB')
 
-        logger.debug('profile folder: %s' % self.profilePath)
-        logger.debug('root folder: %s' % self.rootFolder)
         self.defaultFolder = os.path.join(self.rootFolder, 'sites')
-        logger.debug('default sites folder: %s' % self.defaultFolder)
 
 
     def getAvailablePlugins(self):
@@ -126,15 +174,12 @@ class cPluginHandler:
                 globalSearchStatus = cConfig().getSetting('global_search_' + fileName)
             except Exception:
                 globalSearchStatus = ''
-            # Site-Datei nur NEU einlesen (importieren), wenn sie neu ist, sich
-            # geaendert hat oder das Global-Search-Setting vom gespeicherten Wert
-            # abweicht. Das Setting ist ein Boolean-String ('true'/'false'), also
-            # IMMER gesetzt — die alte Bedingung `or globalSearchStatus` war damit
-            # immer wahr und importierte bei JEDEM Menue-Aufruf alle Site-Files neu
-            # (spuerbar auf schwachen Boxen). Verglichen wird deshalb der Wert.
+            # Site-Datei nur NEU einlesen, wenn sie neu ist, sich geaendert hat oder das Global-Search-Setting
+            # vom gespeicherten Wert abweicht — verglichen wird der Wert (das Setting ist als 'true'/'false'
+            # immer gesetzt, ein Test auf "gesetzt" importierte bei jedem Menue-Aufruf alles neu).
             if (fileName not in pluginDB or modTime > plugin['modified']
                     or (globalSearchStatus and globalSearchStatus != plugin.get('globalsearch'))):
-                logger.debug('load plugin Informations for ' + str(fileName))
+                logger.info('load plugin Informations for ' + str(fileName))
                 pluginData = self.__getPluginData(fileName, self.defaultFolder)
                 if pluginData:
                     pluginData['globalsearch'] = globalSearchStatus
@@ -150,7 +195,7 @@ class cPluginHandler:
             del pluginDB[id]
         if update or deletions:
             self.__updatePluginDB(pluginDB)
-            logger.debug('PluginDB informations updated.')
+            logger.info('PluginDB informations updated.')
         return self.getAvailablePluginsFromDB()
 
 
@@ -168,14 +213,18 @@ class cPluginHandler:
             else:
                 plugin['icon'] = ''
             if cConfig().getSetting(pluginSettingsName) == 'true':
+                # 'globalsearch' der Rueckgabe: der Schalter des Nutzers (so steht er in der pluginDB) UND das Urteil
+                # des letzten Domain-Checks.
+                if not _searchAllowed(pluginID):
+                    plugin['globalsearch'] = 'false'
                 plugins.append(plugin)
         return plugins
 
 
     def __updatePluginDB(self, data):
         if not os.path.exists(self.profilePath):
-            # exist_ok wie im requestHandler (06.10.2026): auf einem frischen Profil legen Dienst und erster
-            # Plugin-Aufruf den Ordner womoeglich gleichzeitig an (02.11.2026)
+            # exist_ok wie im requestHandler: auf einem frischen Profil legen Dienst und erster
+            # Plugin-Aufruf den Ordner womoeglich gleichzeitig an
             os.makedirs(self.profilePath, exist_ok=True)
         file = open(self.pluginDBFile, 'w')
         json.dump(data, file)
@@ -263,13 +312,11 @@ class cPluginHandler:
                 sStatus = str(getattr(plugin, 'STATUS', '') or '').strip()
             pluginData['status'] = sStatus
             if sStatus in STATUS_LABELS:
-                # Eigencodes (Timeout, DDoS-Guard, Verbindungsfehler, Cloudflare,
-                # unbekannter Fehler) — dieselbe Tabelle wie im Hauptmenue.
+                # Eigencodes — dieselbe Tabelle wie im Hauptmenue.
                 pluginData['status'] = sStatus + ' - ' + cConfig().getLocalizedString(STATUS_LABELS[sStatus])
             elif sStatus.lstrip('-').isdigit():
-                # Vergleich als ZAHL. Vorher wurden Strings verglichen ('403' <= s <= '503'),
-                # dabei fiel jeder Code ueber 503 durch (z.B. Cloudflares 520) und zeigte
-                # im Support-Text nur die nackte Zahl.
+                # Vergleich als ZAHL: als Strings ('403' <= s <= '503') fiele jeder Code ueber
+                # 503 durch (z.B. Cloudflares 520) und zeigte im Support-Text nur die Zahl.
                 iStatus = int(sStatus)
                 # Kurz und mit denselben Woertern wie im Hauptmenue (xstream.py:
                 # _siteStatusSuffix): 200 Online, 3xx Umleitung, 403 Blockiert, sonst Offline.
@@ -281,6 +328,10 @@ class cPluginHandler:
                     pluginData['status'] = sStatus + ' - ' + cConfig().getLocalizedString(30878)
                 elif iStatus >= 400:
                     pluginData['status'] = sStatus + ' - ' + cConfig().getLocalizedString(30870)
+            else:
+                # Weder Zahl noch Eigencode: die Vorgabe des Feldes, solange kein Domain-Check es beschrieben hat
+                # (Internet Archive wird nie geprueft) — keine Aussage, also keine Anzeige, wie im Hauptmenue.
+                pluginData['status'] = ''
         except Exception:
             pass
         try:
@@ -288,6 +339,11 @@ class cPluginHandler:
         except Exception:
             pluginData['globalsearch'] = True
             pass
+        # Angezeigt wird die Teilnahme an der globalen Suche: Seite aktiv, Schalter des Nutzers an und der letzte
+        # Domain-Check ohne Einwand (wie getAvailablePluginsFromDB).
+        if (str(pluginData.get('active', True)).lower() != 'true'
+                or not _searchAllowed(str(getattr(plugin, 'SITE_IDENTIFIER', '') or fileName))):
+            pluginData['globalsearch'] = False
         return pluginData
 
 
@@ -304,6 +360,8 @@ class cPluginHandler:
             pluginDataDomain['domain'] = plugin.DOMAIN
         except Exception:
             pass
+        # Ein Site-File mit einer festen Adresse nimmt sich mit DOMAIN_CHECK = False aus dem Domain-Check.
+        pluginDataDomain['check'] = getattr(plugin, 'DOMAIN_CHECK', True)
         return pluginDataDomain
 
     def pluginInfo(self):
@@ -331,7 +389,7 @@ class cPluginHandler:
                 parts.append(str(d['status']))
             parts.append(cConfig().getLocalizedString(30426) + ' ' + _onoff(d.get('globalsearch', True)))
             lines.append(d.get('name', '?') + ':  ' + ' | '.join(parts))
-        list_of_PluginData = '\n\n'.join(lines)
+        list_of_PluginData = '\n'.join(lines)
         if cConfig().getSetting('bypassDNSlock') == 'true':  # DNS Bypass
             BYPASS = cConfig().getLocalizedString(30418)  # aktiviert
         else:
@@ -347,14 +405,13 @@ class cPluginHandler:
         Dialog().textviewer(cConfig().getLocalizedString(30265),
             cConfig().getLocalizedString(30413) + '\n'  # [B]Gerät[/B]
             + 'Kodi Version:  ' + xbmc.getInfoLabel('System.BuildVersion')[:4] + ' (Code Version: ' + xbmc.getInfoLabel('System.BuildVersionCode') + ')' + '\n'
-            + cConfig().getLocalizedString(30266) + '   {0}'.format(platform().title()) + '\n'  # Plattform:
+            + cConfig().getLocalizedString(30266) + '   {0}'.format(platform()) + '\n'  # Plattform:
             + '\n'
             + cConfig().getLocalizedString(30414) + '\n'  # [B]Plugin[/B]
             # --- xStream ---
             + cConfig().getAddonInfo('name') + ' Version:  ' + cConfig().getAddonInfo('version') + '\n'
             + cConfig().getLocalizedString(30435) + ' ' + getRepofromAddonsDB(cConfig().getAddonInfo('id')) + '\n'  # Repository: <Herkunfts-Repo aus Kodis Addon-DB>
             + repoXstream
-            + '\n'
             # --- ResolveURL ---
             + cConfig('script.module.resolveurl').getAddonInfo('name') + ' Version:  ' + cConfig('script.module.resolveurl').getAddonInfo('version') + '\n'
             + '\n'
@@ -367,20 +424,19 @@ class cPluginHandler:
             + list_of_PluginData
             )
 
-    # Prueft je Site die Startseite (ein Thread je Site): bei Umleitung wird die neue Domain in
-    # die Settings uebernommen; die globale Suche ist danach nur an, wenn die Seite geantwortet
-    # hat (200 oder Umleitung) — Fehlercode, erkannte Sperre, unbekannte Domain, Timeout und
-    # fehlende Verbindung nehmen sie heraus (Einzelheiten in _checkdomain). Die Domain bleibt
-    # bei Timeout und fehlender Verbindung stehen.
-    # show_notify=False fuer silent Auto-Check (service.py beim Startup),
-    # show_notify=True (Default) fuer manuellen Button-Click mit User-Feedback.
-    # retry=True (service.py, zwei Minuten nach dem Start): nur die Seiten mit einem Status aus
-    # RETRY_STATUSES — ein Aussetzer genau beim Kodi-Start sieht aus wie eine tote Seite und
-    # klebte bis zum naechsten Start; so kommt die Seite nach zwei Minuten von selbst in die Suche zurueck.
+    # Prueft je aktiver Site die Startseite (ein Thread je Site): eine Umleitung uebernimmt die neue Domain, in der
+    # globalen Suche bleibt nur, wer geantwortet hat (ueber den Status, _searchAllowed). show_notify=False still beim
+    # Start, True beim Button; retry=True (service.py): nur RETRY_STATUSES, ein Aussetzer beim Start klebte sonst.
     def checkDomain(self, show_notify=True, retry=False):
         import threading
-        logger.debug('Query status code of the provider' + (' (Nachpruefung)' if retry else ''))
+        logger.info('Query status code of the provider' + (' (Nachpruefung)' if retry else ''))
         fileNames = self.__getFileNamesFromFolder(self.defaultFolder)
+        # Wen die einmalige Uebernahme betrifft, steht fest, bevor ein Check startet: er schreibt den Status, aus dem sie
+        # liest. Die Checks dieses Laufs starten deshalb erst mit dem Merker — ein zweiter Lauf laese sonst den neuen
+        # Status als alten und stellte eine Seite an, die der Nutzer aus der Suche genommen hat.
+        takeOver = None
+        if not retry and cConfig().getSetting(_SEARCH_TAKEOVER) != 'true':
+            takeOver = [fileName for fileName in fileNames if self._offByCheck(fileName)]
         threads = []
         for fileName in fileNames:
             try:
@@ -389,109 +445,109 @@ class cPluginHandler:
                 # faellt hier ebenfalls heraus.
                 if retry and cConfig().getSetting('plugin_' + fileName + '_status') not in RETRY_STATUSES:
                     continue
-                # Eine gespeicherte FALSCHE Domain (Sperr- oder Parkseite, Listen oben)
-                # VOR dem Import des Site-Files leeren, damit der Check in derselben
-                # Sitzung auf den Default des Files zurueckfaellt und _checkdomain
-                # eine neue Spiegel-Domain finden kann. Der Import ist der Grund fuer
-                # die Reihenfolge: das Site-File liest beim Import `plugin_<site>.domain`
-                # und uebernimmt den gespeicherten Wert als DOMAIN — wer erst danach
-                # leert, hat keinen Default mehr, sondern dieselbe falsche Domain, und
-                # fragt sie erneut an; antwortet die Parkseite mit 200, steht sie
-                # danach wieder im Setting (nachgestellt 01.10.2026 mit site-maps.cc).
-                # Der Dateiname ist der SITE_IDENTIFIER.
+                # Eine gespeicherte FALSCHE Domain (Sperr- oder Parkseite) VOR dem Import des Site-Files leeren:
+                # das File uebernimmt beim Import den gespeicherten Wert als DOMAIN — danach geleert, fragte der
+                # Check dieselbe falsche Domain erneut statt den Default. Der Dateiname ist der SITE_IDENTIFIER.
                 if _isWrongDomain(cConfig().getSetting('plugin_' + fileName + '.domain')):
                     cConfig().setSetting('plugin_' + fileName + '.domain', '')
                     cConfig().setSetting('plugin_' + fileName + '_status', '')
-                    logger.debug('wrongDomain cleared for %s, checking the default domain' % fileName)
+                    logger.info('wrongDomain cleared for %s, checking the default domain' % fileName)
                 pluginDataDomain = self.__getPluginDataDomain(fileName, self.defaultFolder)
                 provider = pluginDataDomain['identifier']
                 _domain = pluginDataDomain['domain']
                 domain = cConfig().getSetting('plugin_' + provider + '.domain', _domain)
                 base_link = 'https://' + domain + '/'  # wie URL_MAIN der Site-Files ('https://' + DOMAIN)
 
-                if cConfig().getSetting('plugin_' + provider) == 'false':
-                    cConfig().setSetting('global_search_' + provider, 'false')
-                    cConfig().setSetting('plugin_' + provider + '_checkdomain', 'false')
+                if takeOver and provider in takeOver and pluginDataDomain['check']:
+                    cConfig().setSetting('global_search_' + provider, 'true')
+                    logger.info('globalSearch for %s switched on again (taken over from the domain check)' % provider)
+                sActive = cConfig().getSetting('plugin_' + provider)
+                if sActive == 'false':
                     cConfig().setSetting('plugin_' + provider + '.domain', '')
                     cConfig().setSetting('plugin_' + provider + '_status', '')
-                    
-                if cConfig().getSetting('plugin_' + provider + '_checkdomain') == 'true':
+                elif sActive == 'true' and pluginDataDomain['check']:
                     t = threading.Thread(target=self._checkdomain, args=(provider, base_link), name=fileName)
                     # daemon: ein noch laufender Check-Thread (haengende Verbindung)
                     # darf den Kodi-Shutdown nicht blockieren.
                     t.daemon = True
                     threads += [t]
-                    t.start()
+                    if takeOver is None:
+                        t.start()
             except Exception:
                 pass
+        if takeOver is not None:
+            cConfig().setSetting(_SEARCH_TAKEOVER, 'true')
+            for t in threads:
+                t.start()
 
-        # Gesamt-Zeitdeckel statt unbegrenztem Warten: die Abrufe laufen PARALLEL
-        # und haben je ihren eigenen Socket-Timeout (requestTimeout, Default 10 s).
-        # Bleibt ein einzelner Thread darueber hinaus haengen (Verbindung offen,
-        # keine Antwort), wuerde ein `join()` ohne Frist das ganze checkDomain()
-        # und damit das Menue einfrieren — auf schwachen Boxen als Aufhaenger
-        # sichtbar. Deshalb wird nur so lange gewartet, bis das Budget aufgebraucht
-        # ist; danach kehrt die Funktion zurueck und das Menue reagiert wieder.
-        # Ein noch laufender Thread schreibt sein Ergebnis (thread-sicher) spaeter
-        # nach, oder der naechste Check korrigiert die Domain — beides harmlos.
-        # Das Budget liegt ueber dem Socket-Timeout, damit ein normaler Lauf (alle
-        # Domains antworten in der Zeit) NIE abgeschnitten wird.
+        # Gesamt-Zeitdeckel statt unbegrenztem Warten: die Abrufe laufen PARALLEL mit eigenem Socket-Timeout, ein
+        # haengender Thread hielte mit `join()` ohne Frist das Menue an (ein spaeter fertiger schreibt thread-sicher
+        # nach). Das Budget liegt ueber dem Socket-Timeout, ein normaler Lauf wird NIE abgeschnitten.
         if retry and not threads:
-            logger.debug('checkDomain: Nachpruefung ohne Kandidaten')
+            logger.info('checkDomain: Nachpruefung ohne Kandidaten')
             return
         deadline = time.time() + max(int(cConfig().getSetting('requestTimeout', 10)), 10) + 5
         for t in threads:
             remaining = deadline - time.time()
             if remaining <= 0:
-                logger.debug('checkDomain: Zeitbudget erreicht, restliche Domain-Checks laufen im Hintergrund weiter')
+                logger.info('checkDomain: Zeitbudget erreicht, restliche Domain-Checks laufen im Hintergrund weiter')
                 break
             t.join(remaining)
 
-        logger.debug('Domains for all available Plugins updated')
+        logger.info('Domains for all available Plugins updated')
         if threads and show_notify:
             infoDialog(cConfig().getLocalizedString(30820), sound=False, icon='INFO', time=6000)
 
+
+    def _offByCheck(self, provider):
+        """Einmalige Uebernahme aus Versionen, in denen der Domain-Check „Fuer globale Suche nutzen" selbst schaltete:
+        True, wenn das „aus" von ihm stammt (Seite fiel beim letzten Check durch oder war abgeschaltet) — es geht auf
+        „an" zurueck, jedes andere ist die Wahl des Nutzers. Den Wert von „Auto Domain Update" haelt Kodi weiter vor.
+        """
+        if cConfig().getSetting('global_search_' + provider) != 'false':
+            return False
+        sDomain = cConfig().getSetting('plugin_' + provider + '.domain')
+        sStatus = cConfig().getSetting('plugin_' + provider + '_status').strip()
+        if _isWrongDomain(sDomain):
+            sDomain = sStatus = ''      # leert checkDomain, bevor es die Seite prueft
+        if cConfig().getSetting('plugin_' + provider + '_checkdomain') == 'false':
+            # abgeschaltete Seite: der Check nahm ihr Suche und Auto Domain Update und leerte den Status
+            return sStatus == ''
+        # durchgefallen: ein Status, mit dem der Check die Suche abschaltete; bei der Umleitung auf eine Sperrseite
+        # liess er den Status der Umleitung stehen und leerte die Domain
+        bWrong = sStatus.isdecimal() and 300 <= int(sStatus) < 400 and not sDomain
+        return bWrong or not _searchAllowed(provider, sStatus)
 
     def _checkdomain(self, provider, base_link):
         try:
             oRequest = cRequestHandler(base_link, caching=False, ignoreErrors=True)
             oRequest.request()
-            # Der Status ist LEER, wenn gar keine HTTP-Antwort zustande kam:
-            # Verbindungsabbruch, DNS-Fehler, TLS-Abbruch. int('') warf hier bis
-            # zum 01.09.2026 einen ValueError, der im blinden `except` unten landete
-            # und dort die Domain aus den Settings loeschte — belegt am Geraet
-            # fuer streamcloud und burningseries. "Keine Verbindung" ist aber wie ein
-            # Timeout eine unklare Lage und kein Beleg, dass die Seite tot ist: die
-            # Domain bleibt deshalb stehen, STATUS_NO_CONNECT weist die Lage im Menue
-            # aus. Die globale Suche geht trotzdem aus — eine Seite ohne Antwort kostet
-            # dort jeden Aufruf einen vollen requestTimeout (gemessen 22.10.2026 mit
-            # einer toten Seite: 11,6 statt 2,5 s) — und kommt ueber die Nachpruefung
-            # des Service (checkDomain(retry=True)) zurueck, sobald die Seite antwortet.
+            # Status LEER = gar keine HTTP-Antwort (Verbindungsabbruch, DNS-, TLS-Fehler): wie ein Timeout unklar,
+            # kein Beleg fuer eine tote Seite — die Domain bleibt, STATUS_NO_CONNECT im Menue. Die globale Suche laesst
+            # die Seite ueber den Status aus (_searchAllowed), bis die Nachpruefung des Service sie zurueckholt.
             sStatus = str(oRequest.getStatus() or '').strip()
             if sStatus == STATUS_OFFLINE_DNS:
-                # Der DNS kennt den Namen nicht: die Domain existiert nicht mehr.
-                # Das ist der einzige verbindungslose Fall, den wir sicher deuten
-                # koennen — deshalb offline und globale Suche aus. Die eingetragene
-                # Adresse bleibt trotzdem stehen: eine kurze Stoerung beim Anbieter
-                # sieht genauso aus, und der naechste Check korrigiert sich selbst.
+                # Der DNS kennt den Namen nicht: die Domain existiert nicht mehr — der einzige verbindungslose
+                # Fall, den wir sicher deuten, deshalb offline und globale Suche aus. Die Adresse bleibt stehen
+                # (eine kurze Stoerung beim Anbieter sieht genauso aus, der naechste Check korrigiert sich).
                 cConfig().setSetting('plugin_' + provider + '_status', STATUS_OFFLINE_DNS)
-                cConfig().setSetting('global_search_' + provider, 'false')
-                logger.debug('Domain unknown (DNS) ' + provider + ': - ' + base_link)
+                logger.info('Domain unknown (DNS) ' + provider + ': - ' + base_link)
+                return
+            if sStatus == STATUS_CERT:
+                # Der requestHandler hat das Zertifikat der Gegenseite abgelehnt: ohne sichere
+                # Verbindung gibt es keine Abrufe, also auch keine globale Suche. Die Adresse
+                # bleibt stehen wie bei jedem Fehler.
+                cConfig().setSetting('plugin_' + provider + '_status', STATUS_CERT)
+                logger.info('Certificate rejected ' + provider + ': - ' + base_link)
                 return
             if not sStatus.lstrip('-').isdigit():
                 cConfig().setSetting('plugin_' + provider + '_status', STATUS_NO_CONNECT)
-                cConfig().setSetting('global_search_' + provider, 'false')
-                logger.debug('No connection ' + provider + ': - ' + base_link)
+                logger.info('No connection ' + provider + ': - ' + base_link)
                 return
             status_code = int(sStatus)
-            # Im Status steht sonst der HTTP-Code, und der ist bei Cloudflare wie bei
-            # DDoS-Guard eine 403 — im Hauptmenue stand deshalb bisher auch bei einer
-            # DDoS-Guard-Sperre "CloudFlare", und ein 403 ohne erkennbares Schutzsystem
-            # (Sperre, Geoblock, Hotlink-Schutz) wurde ebenfalls so benannt. Der
-            # requestHandler unterscheidet die Faelle inzwischen ueber getProtection();
-            # die Eigencodes sind wie -1 keine gueltigen HTTP-Codes und dienen nur der
-            # Anzeige. Fuer die Logik unten bleibt der echte status_code stehen, damit
-            # die globale Suche wie gehabt abgeschaltet wird.
+            # Im Status steht sonst der HTTP-Code, bei Cloudflare wie bei DDoS-Guard 403 — der requestHandler
+            # unterscheidet die Faelle ueber getProtection(), die Eigencodes dienen der Anzeige und nehmen die Seite
+            # wie der 403 aus der globalen Suche. Fuer die Logik unten bleibt der echte status_code.
             sProtection = oRequest.getProtection()
             if sProtection == 'ddos':
                 sStatusForMenu = STATUS_DDOS
@@ -500,73 +556,50 @@ class cPluginHandler:
             else:
                 sStatusForMenu = str(status_code)
             cConfig().setSetting('plugin_' + provider + '_status', sStatusForMenu)
-            logger.debug('Status Code ' + sStatusForMenu + '  ' + provider + ': - ' + base_link)
+            logger.info('Status Code ' + sStatusForMenu + '  ' + provider + ': - ' + base_link)
 
             if status_code == -1:
-                # Lese-Timeout. Frueher flog der als Exception aus request() heraus und
-                # wurde unten von `except TimeoutError` gefangen; seit der Handler ihn
-                # selbst abfaengt, kommt er als Status -1 hier an. .domain bleibt stehen,
-                # denn "langsam" ist nicht "tot" — aus der globalen Suche faellt die Seite
-                # aber wie bei fehlender Verbindung (Begruendung oben) bis zur Nachpruefung.
-                cConfig().setSetting('global_search_' + provider, 'false')
-                logger.debug('Timeout ' + provider + ': - ' + base_link)
+                # Lese-Timeout: der Handler faengt ihn selbst ab, er kommt als Status -1 an. .domain bleibt
+                # ("langsam" ist nicht "tot"), aus der globalen Suche faellt die Seite wie bei fehlender
+                # Verbindung (oben) bis zur Nachpruefung.
+                logger.info('Timeout ' + provider + ': - ' + base_link)
                 return
 
             if status_code >= 400:  # Fehlerantwort, Sperre oder Seite weg — Domain bleibt stehen
-                # Frueher war die Grenze `403 <= status_code <= 503`; alles darueber fiel
-                # in den else-Zweig ganz unten und LOESCHTE die Domain. Cloudflare
-                # antwortet mit 520-526, wenn der Ursprungsserver nicht erreichbar ist —
-                # gemessen am 01.09.2026: ein 520 warf die eingetragene Domain weg,
-                # obwohl es dieselbe Lage wie ein 500er ist. Bis zum 02.11.2026 begann der
-                # Zweig erst bei 403: eine 400 lief als Weiterleitung (Suche an), 401/402
-                # in den Loesch-Zweig unten.
-                cConfig().setSetting('global_search_' + provider, 'false')
-                logger.debug('Internal Server Error for ' + provider + ' (DDOS Guard, HTTP Error or Cloudflare active)')
+                # Fehlerbereich ab 400 ohne Obergrenze: Cloudflare antwortet mit 520-526, wenn der Ursprung nicht
+                # erreichbar ist — dieselbe Lage wie ein 500er, die Domain bleibt (ein Zweig bis 503 loeschte sie).
+                logger.info('Internal Server Error for ' + provider + ' (DDOS Guard, HTTP Error or Cloudflare active)')
 
             elif 300 <= status_code < 400:  # Domain erreichbar mit Umleitung
                 url = oRequest.getRealUrl()
                 redirected_domain = urlparse(url).hostname
                 if _isWrongDomain(redirected_domain):
+                    # eigener Status statt des Codes der Umleitung: geantwortet hat eine Sperr- oder Parkseite
                     cConfig().setSetting('plugin_' + provider + '.domain', '')
-                    cConfig().setSetting('global_search_' + provider, 'false')
-                    logger.debug('Redirect to wrong domain: ' + redirected_domain + ' for ' + provider)
+                    cConfig().setSetting('plugin_' + provider + '_status', STATUS_WRONG_DOMAIN)
+                    logger.info('Redirect to wrong domain: ' + redirected_domain + ' for ' + provider)
                 else:
                     cConfig().setSetting('plugin_' + provider + '.domain', redirected_domain)
-                    cConfig().setSetting('global_search_' + provider, 'true')
-                    logger.debug('globalSearch for ' + provider + ' is activated.')
 
             elif status_code == 200:  # Domain erreichbar
                 cConfig().setSetting('plugin_' + provider + '.domain', urlparse(base_link).hostname)
-                cConfig().setSetting('global_search_' + provider, 'true')
-                logger.debug('globalSearch for ' + provider + ' is activated.')
-            # Antwort ohne Fehler, aber nicht 200 (204, 202 einer Challenge-Seite, sonstige 2xx): erreichbar,
-            # aber ohne normalen Inhalt — die Lage ist unklar. Die Domain bleibt (wie beim Rest-Netz unten: kein
-            # Beleg, dass die Adresse falsch ist), die globale Suche ruht bis zum naechsten Check. Bis zum
-            # 02.11.2026 leerte dieser Zweig die Domain.
+            # Antwort ohne Fehler, aber nicht 200 (204, 202 einer Challenge-Seite, sonstige 2xx): erreichbar, aber ohne
+            # normalen Inhalt, die Lage ist unklar. Die Domain bleibt, die globale Suche ruht bis zum naechsten Check.
             else:
-                cConfig().setSetting('global_search_' + provider, 'false')
-                logger.debug('Unexpected status ' + provider + ' - globalSearch for ' + provider + ' is deactivated.')
+                logger.info('Unexpected status ' + provider + ' - no globalSearch for ' + provider + ' until the next check.')
         except TimeoutError:
-            # Sicherheitsnetz: den Lese-Timeout faengt seit dem 25.08. der requestHandler
-            # selbst ab (Status -1, siehe oben). Kommt er doch einmal von woanders hier
-            # an, bleibt die Behandlung dieselbe — .domain unangetastet, globale Suche
-            # aus bis zur Nachpruefung.
-            # -1 ist kein gueltiger HTTP-Status und wird im Menue als Timeout ausgewiesen.
+            # Sicherheitsnetz: den Lese-Timeout faengt der requestHandler selbst ab (Status -1, oben); kommt er doch
+            # von woanders, gleiche Behandlung — .domain unangetastet, globale Suche aus bis zur Nachpruefung. -1 ist
+            # kein gueltiger HTTP-Status und wird im Menue als Timeout ausgewiesen.
             cConfig().setSetting('plugin_' + provider + '_status', '-1')
-            cConfig().setSetting('global_search_' + provider, 'false')
-            logger.debug('Timeout ' + provider + ': - ' + base_link)
+            logger.info('Timeout ' + provider + ': - ' + base_link)
         except Exception as e:
-            # Rest-Netz fuer Unvorhergesehenes. Netzfehler ohne HTTP-Antwort landen seit
-            # dem 01.09.2026 NICHT mehr hier (siehe oben), deshalb wird die Domain hier
-            # auch nicht mehr geloescht — ein unbekannter Fehler ist kein Beleg dafuer,
-            # dass die eingetragene Adresse falsch ist. Die globale Suche geht aus, weil
-            # wir ueber die Erreichbarkeit nichts wissen.
+            # Rest-Netz fuer Unvorhergesehenes (Netzfehler ohne Antwort landen nicht hier): die Domain bleibt — ein
+            # unbekannter Fehler belegt nicht, dass die Adresse falsch ist. Die globale Suche geht aus, weil wir ueber
+            # die Erreichbarkeit nichts wissen.
             logger.error('checkdomain failed for %s: %s' % (provider, e))
-            cConfig().setSetting('global_search_' + provider, 'false')
-            # Status auf 0 setzen statt den alten Wert stehen zu lassen: sonst zeigt eine
-            # Seite, die frueher erreichbar war und jetzt gar nicht mehr antwortet, im
-            # Hauptmenue weiterhin ihren letzten Code (z.B. 200 = "Online").
-            # 0 ist kein gueltiger HTTP-Status; STATUS_LABELS zeigt ihn als "Unbekannter Fehler".
+            # Status auf 0 statt den alten Wert stehen zu lassen: sonst zeigte eine Seite, die nicht mehr antwortet,
+            # weiter ihren letzten Code (z.B. 200 = "Online"). 0 zeigt STATUS_LABELS als "Unbekannter Fehler".
             cConfig().setSetting('plugin_' + provider + '_status', STATUS_UNKNOWN)
-            logger.debug('Error ' + provider + ' not available.')
+            logger.info('Error ' + provider + ' not available.')
             pass

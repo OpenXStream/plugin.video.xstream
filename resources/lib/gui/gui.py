@@ -4,23 +4,23 @@
 
 import os
 import sys
-import concurrent.futures
 import xbmc
 import xbmcgui
 import xbmcplugin
 
-from resources.lib import utils
 from resources.lib.config import cConfig
 from resources.lib.logger import logger
 from resources.lib.gui.contextElement import cContextElement
 from resources.lib.gui.guiElement import cGuiElement
-from resources.lib.handler.parameterHandler import ParameterHandler
+from resources.lib.handler.parameterHandler import ParameterHandler, neutralDomain, siteDomain
+from resources.lib.tools import cParser
 from urllib.parse import quote_plus, urlencode
 
 
 def _positiv(wert):
-    """Staffel bzw. Folge der Site als Zahl ueber 0? Eine Nicht-Zahl (Doppelfolge '1-2', 'X1') zaehlt als keine —
-    bis zum 02.11.2026 warf int()/float() darauf, und die ganze Liste brach mit einem Skriptfehler ab."""
+    """Staffel bzw. Folge der Site als Zahl ueber 0? Eine Nicht-Zahl (Doppelfolge '1-2', 'X1') zaehlt als
+    keine — int() wuerfe darauf, und die ganze Liste braeche mit einem Skriptfehler ab.
+    """
     try:
         return float(wert) > 0
     except (TypeError, ValueError):
@@ -33,31 +33,15 @@ class cGui:
     # Klassenattribut, damit es fuer ALLE cGui-Instanzen gilt — die Worker-Threads
     # der globalen Suche legen sich jeweils eigene an.
     _globalSearch = False
-    # Merker fuer den Notabschluss im Dispatch (siehe xstream.parseUrl).
-    # _infoShown: es wurde eine "kein Inhalt"-Meldung ausgegeben.
-    # _endSet:    das Verzeichnis wurde ordentlich abgeschlossen.
-    # Beides Klassenattribute, weil eine Site-Funktion sich eine eigene
-    # cGui-Instanz baut und der Dispatch sie nicht in der Hand hat.
+    # Merker fuer den Notabschluss im Dispatch (xstream.parseUrl): _infoShown = eine "kein Inhalt"-Meldung kam,
+    # _endSet = das Verzeichnis ist ordentlich abgeschlossen. Klassenattribute, weil eine Site-Funktion sich eine
+    # eigene cGui-Instanz baut und der Dispatch sie nicht in der Hand hat.
     _infoShown = False
     _endSet = False
-    # Merker "Inhaltsart gesetzt" (setView), aus demselben Grund ein Klassenattribut: die Site-Funktionen
-    # setzen die Ansicht oft auf einer eigenen Instanz (cGui().setView('episodes')) und schliessen auf einer
-    # anderen ab (cGui().setEndOfDirectory()). Als Instanz-Merker sah der Abschluss davon nichts und setzte
-    # 'files' darueber — Kodi behaelt den letzten setContent-Aufruf, die Staffel- und Folgenlisten von neun Sites
-    # kamen so bis zum 03.11.2026 als 'files' an — der Skin behandelte sie wie Dateien, nicht wie Staffeln bzw. Folgen.
+    # Merker "Inhaltsart gesetzt" (setView), ebenso ein Klassenattribut: Sites setzen die Ansicht oft auf einer
+    # eigenen Instanz und schliessen auf einer anderen ab — als Instanz-Merker setzte der Abschluss 'files' darueber
+    # (Kodi behaelt den letzten setContent-Aufruf), Staffel- und Folgenlisten kaemen als Dateien an.
     _viewSet = False
-    # Eintraege, die auf den parallelen TMDB-Vorlauf warten (nur mit "TMDB Infos laden").
-    # Klassenattribut wie _globalSearch: ein Kodi-Aufruf baut EIN Verzeichnis, und die
-    # Site-Funktionen bauen sich unterwegs eigene cGui-Instanzen — abgeschlossen wird
-    # ueber irgendeine davon (setEndOfDirectory), dort werden alle wartenden Eintraege
-    # ausgegeben. Je Eintrag: (Instanz, GuiElement, Parameter-Kopie, bIsFolder, iTotal, isHoster)
-    _pending = []
-    # Obergrenze des TMDB-Vorlaufs je Liste: braucht eine Liste so viele Abfragen oder mehr,
-    # bekommt sie als GANZE keine TMDB-Daten — A-Z- und Genre-Listen mit hunderten Eintraegen
-    # (25.10.2026: burningseries T 1.179, netzkino Dramakino 240) kosten sonst je Eintrag einen TMDB-Abruf.
-    # Gezaehlt wird im Vorlauf, nicht ueber die Listengroesse der Site (siehe __flushPending).
-    # Die Sammelsuchen (globale Suche, Weitere Quellen) laufen ohne diese Grenze.
-    META_LIMIT = 100
     # This class "abstracts" a list of xbmc listitems.
     def __init__(self):
         try:
@@ -68,7 +52,6 @@ class cGui:
             self.pluginPath = sys.argv[0]
         except:
             self.pluginPath = ''
-        self.isMetaOn = cConfig().getSetting('TMDBMETA') == 'true'
         # for globalSearch or alterSearch
         self.globalSearch = False
         self._collectMode = False
@@ -85,70 +68,7 @@ class cGui:
             import copy
             self.searchResults.append({'guiElement': oGuiElement, 'params': copy.deepcopy(params), 'isFolder': bIsFolder})
             return
-        if self.isMetaOn:
-            # Mit "TMDB Infos laden" wartet JEDER Eintrag bis setEndOfDirectory: dort holt
-            # preloadMeta die TMDB-Daten aller Eintraege parallel, danach kommen sie in der
-            # Reihenfolge des Aufrufs ins Verzeichnis. Bis zum 25.10.2026 fragte addFolder je
-            # Eintrag einzeln nacheinander (DoH plus TMDB-Suche je Eintrag; megakino 20 Filme
-            # 7,1 statt 2,8 s — parallel 1,0 statt 4,6 s fuer die 20 Abfragen). Kodi zeigt die
-            # Liste ohnehin erst nach endOfDirectory. Die Parameter werden KOPIERT: viele Sites
-            # fuellen einen ParameterHandler je Eintrag neu, beim spaeten Ausgeben truege sonst
-            # jeder Eintrag die Werte des letzten.
-            aParams = ParameterHandler.from_dict(params.to_dict()) if params != '' else ''
-            cGui._pending.append((self, oGuiElement, aParams, bIsFolder, iTotal, isHoster))
-            return
         self.__addItem(oGuiElement, params, bIsFolder, iTotal, isHoster)
-
-    @staticmethod
-    def preloadMeta(aJobs, iLimit=0):
-        """TMDB-Daten mehrerer Eintraege parallel holen: aJobs = [(oGuiElement, tmdbID), ...].
-
-        Je Eintrag ist getMeta eine TMDB-Abfrage (plus DoH-Abruf); nacheinander summiert sich
-        das (gemessen rund 2,8 s fuer 20 Treffer, bei traegen Antworten mehr), parallel sind es
-        rund 0,2 s. getMeta setzt selbst _isMetaSet, deshalb holt addFolder/__addItem danach
-        nichts doppelt; ohne Medientyp oder mit gesetztem _isMetaSet wird nichts geholt.
-        iLimit: braucht die Liste so viele Abfragen oder mehr, wird NICHTS geholt (0 = keine
-        Grenze). Nutzer: setEndOfDirectory (Listen, mit META_LIMIT) und xstream._preloadMeta
-        (globale Suche, Weitere Quellen, ohne Grenze).
-
-        WICHTIG submit statt map: bei map fliegt die erste Exception beim Iterieren weiter und
-        reisst den ganzen Vorlauf mit. Jedes Ergebnis wird deshalb einzeln abgefangen — ein
-        gescheiterter Abruf darf die uebrigen Eintraege nicht mitreissen.
-        """
-        aNeeded = [(oElement, tmdbID) for oElement, tmdbID in aJobs
-                   if getattr(oElement, '_mediaType', '') and not getattr(oElement, '_isMetaSet', False)]
-        if not aNeeded:
-            return
-        if iLimit and len(aNeeded) >= iLimit:
-            logger.info('TMDB-Vorlauf ausgelassen: %d Eintraege, Grenze %d' % (len(aNeeded), iLimit))
-            return
-        try:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=min(10, len(aNeeded))) as executor:
-                aFutures = [executor.submit(oElement.getMeta, oElement._mediaType, tmdbID or '')
-                            for oElement, tmdbID in aNeeded]
-                for oFuture in aFutures:
-                    try:
-                        oFuture.result()
-                    except Exception:
-                        pass
-        except Exception as e:
-            logger.error('Meta-Vorlauf fehlgeschlagen: %s' % e)
-
-    def __flushPending(self, success):
-        """Wartende Eintraege ausgeben (Vorlauf parallel, dann in Aufrufreihenfolge). Bei einem
-        gescheiterten Verzeichnis (success False) verfallen sie — Kodi verwirft die Liste."""
-        aPending, cGui._pending = cGui._pending, []
-        if not aPending or not success:
-            return
-        # Die Grenze META_LIMIT zaehlt der Vorlauf selbst ueber die Eintraege, die eine Abfrage
-        # brauchen — nicht ueber die Listengroesse, die die Site an addFolder gibt (iTotal): die
-        # Suche von aniworld und burningseries meldet dort ihren ganzen Katalog (2.506 bzw.
-        # 10.709, auch bei 3 Treffern), netzkino zaehlt vor dem Aussieben. Mit "iTotal < 100"
-        # blieben diese Treffer ohne TMDB-Daten (gemessen 25.10.2026).
-        cGui.preloadMeta([(oElement, aParams.getValue('tmdbID') if aParams != '' else '')
-                          for oGui, oElement, aParams, bIsFolder, iTotal, isHoster in aPending], cGui.META_LIMIT)
-        for oGui, oElement, aParams, bIsFolder, iTotal, isHoster in aPending:
-            oGui.__addItem(oElement, aParams, bIsFolder, iTotal, isHoster)
 
     def __addItem(self, oGuiElement, params, bIsFolder, iTotal, isHoster):
         sUrl = self.__createItemUrl(oGuiElement, bIsFolder, params)
@@ -176,6 +96,10 @@ class cGui:
         if sPageInfo:
             sTitle += ' %s' % sPageInfo
         guiElement = cGuiElement(sTitle, site, function)
+        # Der Weiter-Eintrag ist kein Kind des angeklickten Eintrags: ohne dessen Bild (trumb) zeigt er wie ab Seite 2
+        # das Logo der Seite statt des Covers, ueber das die Liste geoeffnet wurde.
+        if isinstance(params, ParameterHandler):
+            params = params.copy(without=('trumb',))
         self.addFolder(guiElement, params)
 
     @staticmethod
@@ -209,10 +133,8 @@ class cGui:
         listitem = xbmcgui.ListItem(itemTitle + infoString)
         self.setInfoTagVideo(oGuiElement, listitem)
 
-        # Site-Logo als Default: nackte Menue-Eintraege (kein eigenes Thumbnail, Icon
-        # noch DefaultFolder) bekommen das Logo der Site aus art/sites/<SITE_IDENTIFIER>.png
-        # statt des weissen Default-Ordners. Greift bewusst NICHT bei Items mit echtem
-        # Poster/Thumbnail oder bereits gesetztem Icon (z.B. ueber den trumb-Hook).
+        # Site-Logo als Default: nackte Menue-Eintraege (kein Thumbnail, Icon noch DefaultFolder) bekommen das Logo
+        # aus art/sites/<SITE_IDENTIFIER>.png; nicht bei echtem Poster/Thumbnail oder gesetztem Icon (trumb-Hook).
         sIcon = oGuiElement.getIcon()
         sThumb = oGuiElement.getThumbnail()
         sSite = oGuiElement.getSiteName()
@@ -230,13 +152,9 @@ class cGui:
 
     @staticmethod
     def _resolveVideoMediaType(oGuiElement, itemValues):
-        """Korrekter Kodi-Medientyp fuer setMediaType.
-        Die Basis uebergab getType() (sType, immer 'video' — einen Setter dazu rief
-        nie jemand, er ist seit dem 02.11.2026 raus) und vertaggte damit Filme/Serien
-        falsch; den Typ setzt nur setMediaType('movie'). Reihenfolge: echtes
-        _mediaType, dann itemValues['mediaType']; sonst Rueckfall auf getType()
-        (altes Verhalten), damit Nicht-Video-Eintraege wie Menue-/Ordnerpunkte
-        unveraendert bleiben."""
+        """Korrekter Kodi-Medientyp fuer setMediaType: echtes _mediaType, dann itemValues['mediaType'], sonst
+        getType() ('video'), damit Nicht-Video-Eintraege wie Menue-/Ordnerpunkte unveraendert bleiben.
+        """
         media_type = (getattr(oGuiElement, '_mediaType', '') or '').lower()
         if media_type in ('movie', 'tvshow', 'season', 'episode', 'musicvideo'):
             return media_type
@@ -277,21 +195,9 @@ class cGui:
             try:
                 vtag.setCast([xbmc.Actor(cast[0], cast[1], thumbnail=cast[2]) for cast in itemValues['cast']])
             except: pass
-        if 'countries' in itemValues:
-            try:
-                vtag.setCountries(itemValues['countries'])
-            except: pass
         if 'country' in itemValues:
             try:
                 vtag.setCountries([itemValues['country']])
-            except: pass
-        if 'dateadded' in itemValues:
-            try:
-                vtag.setDateAdded(itemValues['dateadded'])
-            except: pass
-        if 'directors' in itemValues:
-            try:
-                vtag.setDirectors(itemValues['directors'])
             except: pass
         if 'duration' in itemValues:
             # minuten in sekunden umrechnen
@@ -304,13 +210,9 @@ class cGui:
             except: pass
         if 'genre' in itemValues:
             try:
-                sGenre = itemValues.get('genre') or itemValues.get('genres') or ''
+                sGenre = itemValues.get('genre') or ''
                 if sGenre:
                     vtag.setGenres(sGenre.split(' / '))
-            except: pass
-        if 'imdb_id' in itemValues:
-            try:
-                vtag.setUniqueID(str(itemValues['imdb_id']), 'imdb')
             except: pass
         if 'tmdb_id' in itemValues:
             try:
@@ -340,15 +242,11 @@ class cGui:
         contextmenus = []
         itemValues = oGuiElement.getItemValues()
         contextitem = cContextElement()
-        # Sauberer Titel fuer Trailer, TMDB-Info und Weitere Quellen: ein Film — auch einer, den
-        # eine Seite innerhalb einer Serie fuehrt — sucht mit seinem Filmtitel (Sites legen ihn
-        # als 'originaltitle' ab, wenn das Label einen Vorsatz traegt, etwa "5 - Titel" bei
-        # aniworld/serienstream/burningseries); Staffeln und Folgen suchen mit der Serie
-        # (TVShowTitle); alles andere mit dem Titel des Eintrags. Mit "TMDB Infos laden" steht in
-        # 'originaltitle' der Originaltitel von TMDB — den Titel der Seite sichert getMeta vorher
-        # als 'siteTitle' (Grund dort), der geht vor.
+        # Sauberer Titel fuer Trailer, TMDB-Info und Weitere Quellen: ein Film sucht mit seinem Filmtitel
+        # ('originaltitle', wenn das Label einen Vorsatz traegt, z.B. "5 - Titel"), Staffeln und Folgen mit der Serie
+        # (TVShowTitle), sonst der Titel des Eintrags.
         if oGuiElement._mediaType == 'movie':
-            _cleanTitle = itemValues.get('siteTitle', '') or itemValues.get('originaltitle', '') or oGuiElement.getTitle()
+            _cleanTitle = itemValues.get('originaltitle', '') or oGuiElement.getTitle()
         else:
             _cleanTitle = itemValues.get('TVShowTitle', '') or oGuiElement.getTitle()
         # 1. Trailer
@@ -372,9 +270,8 @@ class cGui:
         if oGuiElement._mediaType == 'movie' or oGuiElement._mediaType == 'tvshow':
             contextitem.setTitle(cConfig().getLocalizedString(30239))   # TMDB Info
             searchParams = {'searchTitle': _cleanTitle, 'sMeta': oGuiElement._mediaType, 'sYear': oGuiElement._sYear}
-            # Bekannte TMDB-ID mitgeben wie beim Trailer: das Fenster zeigt dann genau den Film des
-            # Eintrags mit einem Aufruf statt einer Namenssuche plus Details. Bis zum 25.10.2026 las
-            # es ListItem.Property(TmdbId), die niemand setzt (unsere Property heisst tmdb_id).
+            # Bekannte TMDB-ID mitgeben wie beim Trailer: das Fenster zeigt dann genau den Film des Eintrags mit einem
+            # Aufruf statt einer Namenssuche plus Details (unsere Property heisst tmdb_id).
             if 'tmdb_id' in itemValues and itemValues['tmdb_id']:
                 searchParams['tmdb_id'] = str(itemValues['tmdb_id'])
             contextmenus += [(contextitem.getTitle(), "RunPlugin(%s?function=viewInfo&%s)" % (self.pluginPath, urlencode(searchParams),),)]
@@ -382,28 +279,23 @@ class cGui:
         if not bIsFolder and cConfig().getSetting('hosterSelect') == 'Auto':
             contextitem.setTitle(cConfig().getLocalizedString(30149))   # select Hoster
             contextmenus += [(contextitem.getTitle(), "RunPlugin(%s&playMode=play&manual=1)" % (sUrl,),)]
-        # 4. Weitere Quellen — nur fuer echte Titel: Film und Serie, Staffel und Folge mit Seriennamen.
-        # Bis 29.09.2026 hing der Punkt an JEDEM Eintrag und suchte dann dessen Label: Menue-Eintraege
-        # („Neues", „Suche"), Hoster („VOE (DE) [720p]") und animetoasts Hoster-Tabs („Voe") auf allen
-        # 14 geprueften Seiten; echte Titel tragen dort ueberall movie, tvshow, season oder episode.
+        # 4. Weitere Quellen — nur fuer echte Titel (Film und Serie, Staffel und Folge mit Seriennamen): an Menue-
+        # Eintraegen und Hostern suchte der Punkt sonst deren Label.
         if oGuiElement._mediaType in ('movie', 'tvshow') or (oGuiElement._mediaType in ('season', 'episode') and itemValues.get('TVShowTitle')):
             contextitem.setTitle(cConfig().getLocalizedString(30243))   # Weitere Quellen
             searchParams = {'searchTitle': _cleanTitle}
-            if 'imdb_id' in itemValues:
-                searchParams['searchImdbID'] = itemValues['imdb_id']
             contextmenus += [(contextitem.getTitle(), "Container.Update(%s?function=searchAlter&%s)" % (self.pluginPath, urlencode(searchParams),),)]
-        # 5. Rest
-        if oGuiElement._mediaType == 'season' or oGuiElement._mediaType == 'episode':
-            contextitem.setTitle(cConfig().getLocalizedString(30241))   # Info
-            contextmenus += [(contextitem.getTitle(), cConfig().getLocalizedString(30242),)]    # Action(Info)
-        # „Zur Abspielliste hinzufuegen" ist seit dem 01.11.2026 raus (so entschieden): der Eintrag legte den Stream-Link
-        # schon beim Hinzufuegen fest, und beim Abspielen aus der Liste liefen weder Ausweich-Hoster noch die
-        # Player-Ueberwachung mit (hoster.play, cPlayer.startPlayer).
+        # Kein eigener Eintrag „Info" an Staffel und Folge: Kodis Info-Fenster oeffnet fuer sie nicht (ihre
+        # Info-Daten tragen keinen Titel). Kein „Zur Abspielliste hinzufuegen": der Link stand beim Hinzufuegen
+        # fest, ohne Ausweich-Hoster und Player-Ueberwachung (hoster.play, cPlayer.startPlayer).
         listitem.addContextMenuItems(contextmenus)
         return listitem
 
     def setEndOfDirectory(self, success=True, pUpdateListing=False, pCacheToDisc=True):
-        self.__flushPending(success)
+        # Ein Aufruf schliesst sein Verzeichnis genau einmal ab, ein zweiter Abschluss tut nichts (sonst meldete er die
+        # Sortierarten ein zweites Mal an); showSearch schliesst ab, falls die Liste ohne Abschluss zurueckkehrt.
+        if cGui._endSet:
+            return
         # mark the listing as completed, this is mandatory
         cGui._endSet = True
         if not cGui._viewSet:
@@ -420,47 +312,41 @@ class cGui:
         xbmcplugin.endOfDirectory(self.pluginHandle, succeeded=success, updateListing=pUpdateListing, cacheToDisc=pCacheToDisc)
 
     def setView(self, content='movies'):
-        # set the listing to a certain content, makes special views available
-        # see https://docs.kodi.tv/d1/d32/group__python__xbmcplugin.html — setContent (read 14.10.2026)
-        # (seasons is also supported but not listed)
-        # Die Ansicht selbst waehlt der Skin bzw. der Nutzer im Seitenmenue; den Reiter "Ansichten"
-        # (feste Ansichtsnummern je Inhalt) gibt es seit dem 01.11.2026 nicht mehr (so entschieden).
+        # set the listing to a certain content, makes special views available (docs.kodi.tv: xbmcplugin setContent;
+        # seasons is also supported but not listed). Die Ansicht selbst waehlt der Skin bzw. der Nutzer im Seitenmenue.
         content = content.lower()
         supportedViews = ['files', 'songs', 'artists', 'albums', 'movies', 'tvshows', 'seasons', 'episodes', 'musicvideos']
         if content in supportedViews:
             cGui._viewSet = True
             xbmcplugin.setContent(self.pluginHandle, content)
 
-    def updateDirectory(self):
-        xbmc.executebuiltin("Container.Refresh")
+    @staticmethod
+    def __callInTitle():
+        """Steckt der laufende Aufruf schon in einem Titel? Dann traegt er, was gui den Eintraegen unterhalb eines Titels
+        mitgibt: den Seriennamen, die Staffel oder die Folge."""
+        aCall = ParameterHandler().getAllParameters()
+        return any(k in aCall for k in ('TVShowTitle', 'season', 'episode'))
 
     def __createItemUrl(self, oGuiElement, bIsFolder, params=''):
         if params == '':
             params = ParameterHandler()
-        # Ab hier auf einer KOPIE arbeiten: die folgenden Werte gehoeren nur zu diesem
-        # einen Listeneintrag. Direkt ins Params-Objekt des Aufrufers geschrieben, erbt
-        # sie jeder weitere Eintrag derselben Liste — ein Film setzt MovieTitle, thumb,
-        # mediaType und year, die danach gelistete Serie bekommt sie mit (falsches Jahr,
-        # fremdes Poster). getParameterAsUri() loescht ausserdem title/site/function und
-        # veraenderte damit bisher ebenfalls das Objekt des Aufrufers.
-        # Ein 'trumb' aus dem Klick (das Bild des Eintrags, der hierher fuehrte) kommt nicht
-        # mit: die Adresse unten traegt 'trumb' ausdruecklich mit dem Bild DIESES Eintrags.
-        # Mit beiden stand der Parameter doppelt in der Adresse, beim Lesen gewann der
-        # letzte (parse_qsl) — und der Icon-Hook in addFolder/addDir gab jedem Kind das
-        # Bild des Grosseltern-Eintrags statt das des Elternteils (22.10.2026:
-        # kellerkino, streamcloud, serienstream in jeder Liste hinter einem Bild-Eintrag).
+        # Ab hier auf einer KOPIE: die Werte gehoeren nur zu diesem Eintrag, im Params-Objekt des Aufrufers
+        # erbte sie jeder weitere (falsches Jahr, fremdes Poster). Ein 'trumb' aus dem Klick kommt nicht mit:
+        # die Adresse traegt das Bild DIESES Eintrags, doppelt gewaenne der letzte (Kinder mit Grosseltern-Bild).
+        aInherited = params.inherited()
         params = ParameterHandler.from_dict({k: v for k, v in params.to_dict().items() if k != 'trumb'})
         itemValues = oGuiElement.getItemValues()
+        if aInherited and oGuiElement._mediaType in ('movie', 'tvshow') and not self.__callInTitle():
+            # Filme und Serien tragen nur, was die Seite fuer sie gesetzt hat: Geerbtes aus dem Aufruf der Liste
+            # (Genre, Buchstabe, Listenadresse) machte die Adresse vom Weg abhaengig, Kodi fuehrt Gesehen-Haken
+            # und Fortsetzen-Punkt je Adresse. In einem Titel (Filmliste einer Serie) bleibt das Erbe der Serie.
+            params = ParameterHandler.from_dict({k: v for k, v in params.to_dict().items() if k not in aInherited})
         if 'tmdb_id' in itemValues and itemValues['tmdb_id']:
             params.setParam('tmdbID', itemValues['tmdb_id'])
         elif oGuiElement._mediaType in ('movie', 'tvshow'):
-            # Filme und Serien tragen nur ihre EIGENE TMDB-ID. Eine geerbte gehoert zum Eintrag
-            # davor: zur Serie bei deren Filmliste (AniWorld, BurningSeries und SerienStream fuehren
-            # sie als Staffel 0) und zum TMDB-Browser-Eintrag bei Weitere Quellen, dessen Treffer
-            # auch Fortsetzungen und Namensvettern sind (der Filter dort prueft nur, ob der Titel
-            # enthalten ist). Mit der ID der Serie oder eines anderen Films stuende an der
-            # Wiedergabe (hoster._setVideoInfo) eine falsche TMDB-ID. Staffeln, Folgen und Hoster erben
-            # weiter, die ID ihrer Serie. getParameterAsUri laesst den leeren Wert weg.
+            # Filme und Serien tragen nur ihre EIGENE TMDB-ID: eine geerbte gehoert zum Eintrag davor (Serie
+            # bei ihrer Filmliste, TMDB-Browser-Eintrag bei Weitere Quellen) und stuende an der Wiedergabe falsch.
+            # Staffeln, Folgen und Hoster erben die ID ihrer Serie; getParameterAsUri laesst den leeren Wert weg.
             params.setParam('tmdbID', '')
         if 'TVShowTitle' in itemValues and itemValues['TVShowTitle']:
             params.setParam('TVShowTitle', itemValues['TVShowTitle'])
@@ -480,30 +366,29 @@ class cGui:
             if 'season' in itemValues and _positiv(itemValues['season']):
                 params.setParam('mediaType', 'season')
             # Jede Folge mit einer Nummer ist eine Folge — auch eine Doppelfolge ('1-2') oder 'X1', deren Nummer oben
-            # nicht als Zahl mitgeht; bis zum 02.11.2026 blieb so ein Eintrag beim Typ seiner Staffel ('season') und
-            # die Wiedergabe trug den falschen Medientyp (02.11.2026)
+            # nicht als Zahl mitgeht; sonst truege die Wiedergabe den Medientyp der Staffel
             if 'episode' in itemValues and str(itemValues['episode']).strip():
                 params.setParam('mediaType', 'episode')
-            # Pass imdb_id and year for Trakt.TV scrobbling
-            if 'imdb_id' in itemValues and itemValues['imdb_id']:
-                params.setParam('imdb_id', itemValues['imdb_id'])
+            # Das Jahr geht mit in die Adresse: die Wiedergabe setzt es am Player (hoster.py)
             if 'year' in itemValues and itemValues['year']:
                 params.setParam('year', itemValues['year'])
-        sParams = params.getParameterAsUri()
         try:
             if params.getValue('sUrl').startswith("plugin://"):
                 return  params.getValue('sUrl')
         except: pass
+        # Adressen der eigenen Seite gehen ohne ihre Domain in die Adresse des Eintrags (Platzhalter, ParameterHandler);
+        # erst hier, eine Adresse eines anderen Addons (oben) bleibt, wie sie ist
+        sDomain = siteDomain(oGuiElement.getSiteName(), bLoad=False)
+        if sDomain:
+            params = ParameterHandler.from_dict({k: neutralDomain(v, sDomain) for k, v in params.to_dict().items()})
+        sParams = params.getParameterAsUri()
         if len(oGuiElement.getFunction()) == 0:
             sUrl = "%s?site=%s&title=%s&%s" % (self.pluginPath, oGuiElement.getSiteName(), quote_plus(oGuiElement.getTitle()), sParams)
         else:
             #kasi
-            # Die Bild-Adresse MUSS kodiert werden, genau wie der Titel daneben:
-            # enthaelt sie ein ? oder & (etwa ?format=webp), zerreisst sie sonst
-            # die Parameterliste dieser Adresse — im Log steht derselbe Parameter
-            # dann doppelt und der Eintrag laesst sich nicht abspielen. Der
-            # ParameterHandler dekodiert beim Lesen automatisch ueber parse_qsl.
-            sUrl = "%s?site=%s&function=%s&title=%s&trumb=%s&%s" % (self.pluginPath, oGuiElement.getSiteName(), oGuiElement.getFunction(), quote_plus(oGuiElement.getTitle()), quote_plus(str(oGuiElement.getThumbnail() or '')), sParams)
+            # Die Bild-Adresse MUSS kodiert werden wie der Titel daneben: ein ? oder & (etwa ?format=webp) zerreisst
+            # sonst die Parameterliste dieser Adresse. Der ParameterHandler dekodiert beim Lesen ueber parse_qsl.
+            sUrl = "%s?site=%s&function=%s&title=%s&trumb=%s&%s" % (self.pluginPath, oGuiElement.getSiteName(), oGuiElement.getFunction(), quote_plus(oGuiElement.getTitle()), quote_plus(neutralDomain(str(oGuiElement.getThumbnail() or ''), sDomain)), sParams)
             if not bIsFolder:
                 sUrl += '&playMode=play'
         return sUrl
@@ -513,15 +398,10 @@ class cGui:
         oKeyboard = xbmc.Keyboard(sDefaultText, sHeading)
         oKeyboard.doModal()
         if oKeyboard.isConfirmed():
-            # Randstaendige Leerzeichen abschneiden: sie gehen sonst sowohl in die
-            # Suchadresse der Seite als auch in den Titelfilter ein und kosten
-            # Treffer, ohne dass der Nutzer den Grund sieht. Gemessen mit
-            # " star wars " gegen "star wars": kinoger 0 statt 12, moflix 0 statt 6,
-            # megakino 2 statt 14, global 166 statt 234. Der Fix sitzt bewusst
-            # HIER und nicht in den Site-Files — die Tastatur ist die eine Stelle,
-            # durch die jeder Sucheinstieg laeuft. Besteht die
-            # Eingabe nur aus Leerzeichen, bleibt es beim bisherigen False.
-            sSearchText = oKeyboard.getText().strip()
+            # Randstaendige Leerzeichen abschneiden: sie gingen in Suchadresse und Titelfilter ein und kosteten
+            # Treffer — HIER, weil jeder Sucheinstieg durch die Tastatur laeuft; nur Leerzeichen bleibt False.
+            # Typografische Apostrophe werden zum geraden (Begruendung in cParser.plainApostrophe).
+            sSearchText = cParser.plainApostrophe(oKeyboard.getText().strip())
             if len(sSearchText) > 0:
                 return sSearchText
         return False
@@ -539,11 +419,9 @@ class cGui:
 
     @staticmethod
     def showError(sTitle, sDescription, iSeconds=0):
-        # Die allgemeinen Hoster-Meldungen „Kein Hosterlink uebergeben" (30134) und „Stream nicht verfuegbar //
-        # Link defekt" (30135) entfallen wie die Leer-Meldungen in showInfo, wenn der requestHandler in diesem
-        # Klick schon einen Abruffehler gemeldet hat (Einblendung bei Cloudflare, DDoS-Guard, Timeout): die Site
-        # fand den Link nicht, WEIL ihr Abruf scheiterte — sonst zwei Hinweise fuer einen Klick (filmo 26.10.2026).
-        # Im Hosterlink-Schritt zeigt der requestHandler kein Fenster (hoster.py, quietWindows), dann kommt sie.
+        # Die allgemeinen Hoster-Meldungen (30134, 30135) entfallen wie die Leer-Meldungen in showInfo, wenn der
+        # requestHandler in diesem Klick schon einen Abruffehler gemeldet hat (die Site fand den Link nicht, weil
+        # ihr Abruf scheiterte); im Hosterlink-Schritt zeigt er kein Fenster (quietWindows), dann kommt sie.
         if sDescription in (cConfig().getLocalizedString(30134), cConfig().getLocalizedString(30135)):
             rh = sys.modules.get('resources.lib.handler.requestHandler')
             if rh is not None and rh.errorShown():
@@ -557,20 +435,15 @@ class cGui:
 
     @staticmethod
     def showInfo(sTitle='xStream', sDescription=cConfig().getLocalizedString(30253), iSeconds=0):
-        # Waehrend einer globalen Suche wird nichts gemeldet: dort laufen bis zu zehn
-        # Seiten parallel, und jede ohne Treffer wuerde eine eigene Benachrichtigung
-        # ausloesen — obwohl direkt danach die Trefferliste der uebrigen erscheint.
-        # Der Schutz sitzt bewusst HIER und nicht bei den Aufrufern: es gibt ueber
-        # hundert showInfo-Aufrufe in den Site-Files. (Fund von Sascha/KUS)
+        # Waehrend einer globalen Suche wird nichts gemeldet: dort laufen bis zu zehn Seiten parallel, jede ohne
+        # Treffer meldete sich sonst einzeln. Der Schutz sitzt HIER statt bei den ueber hundert showInfo-Aufrufen der
+        # Site-Files. (Fund von Sascha/KUS)
         if cGui._globalSearch:
             return
         cGui._infoShown = True
-        # Hat der requestHandler in diesem Klick schon einen Abruffehler gemeldet (Einblendung bei
-        # Cloudflare/DDoS-Guard/Timeout, Fenster bei 4xx/5xx), entfallen die beiden Leer-Meldungen
-        # „Kein Eintrag gefunden" (30253) und „Stream // Hoster nicht verfuegbar" (30141) — sonst zwei
-        # Hinweise fuer einen Klick, wie beim Sprach-Hinweis bis zum 10.09.2026. Eigene Texte kommen
-        # immer; _infoShown bleibt gesetzt, der Notabschluss im Dispatch gilt weiter. Ein stiller Abruf
-        # (ignoreErrors, Folgeseiten der Suche) setzt den Merker nicht, dort bleibt die Leer-Meldung.
+        # Hat der requestHandler in diesem Klick schon einen Abruffehler gemeldet, entfallen die Leer-Meldungen 30253
+        # und 30141 (sonst zwei Hinweise fuer einen Klick); eigene Texte kommen immer, _infoShown bleibt gesetzt. Ein
+        # stiller Abruf (ignoreErrors) setzt den Merker nicht, dort bleibt die Leer-Meldung.
         if sDescription in (cConfig().getLocalizedString(30253), cConfig().getLocalizedString(30141)):
             rh = sys.modules.get('resources.lib.handler.requestHandler')
             if rh is not None and rh.errorShown():
@@ -584,16 +457,9 @@ class cGui:
 
     @staticmethod
     def showLanguage():
-        # Der Hinweis fordert dazu auf, die Sprachauswahl zu aendern — das ergibt nur
-        # Sinn, wenn ueberhaupt eine Sprache eingeschraenkt ist. Steht die Einstellung
-        # auf "Alle" (Werksdefault 0; ungesetzt liefert getSetting einen Leerstring),
-        # liegt es NICHT an der Sprache: der Titel hat schlicht keine Hoster. Dann wird
-        # hier NICHTS gemeldet: alle Aufrufer mit "Alle" sind Hoster-Funktionen, und
-        # hoster.py meldet die leere Liste selbst (30141) — bis zum 10.09.2026 kam
-        # hier zusaetzlich "Kein Eintrag gefunden", also zwei Einblendungen fuer einen
-        # Klick. Listenfunktionen rufen showLanguage nur mit gesetzter Sprache.
-        # Geprueft wird auf die drei echten Sprachwerte statt auf "0", weil beide
-        # Schreibweisen fuer "Alle" vorkommen.
+        # Der Hinweis fordert auf, die Sprachauswahl zu aendern — nur sinnvoll, wenn eine Sprache eingeschraenkt
+        # ist. Bei "Alle" (0 oder leer) hat der Titel schlicht keine Hoster: dann meldet hoster.py die leere
+        # Liste selbst (30141), hier NICHTS. Geprueft wird auf die drei echten Sprachwerte statt auf "0".
         if cConfig().getSetting('prefLanguage') not in ('1', '2', '3'):
             return
         xbmcgui.Dialog().ok('xStream', cConfig().getLocalizedString(30823))

@@ -1,33 +1,13 @@
 # -*- coding: utf-8 -*-
 # Python 3
-#
-# Trailer lookup fuer xStream.
-#
-# Phase 0: TMDB title+year -> tmdb_id
-#   If TMDB cannot resolve: abort (no trailer found).
-#
-# Search: per-language priority blocks (_runTrailerSearch):
-#   Block list = DE (TMDB-Sprache) + EN + ANY — fest, ohne Einstellung (01.11.2026)
-#   FOR EACH block:
-#     KinoCheck API (lang)         — gated: has_yt_player
-#     KinoCheck YT (if DE block)   — gated: has_yt_player + has_own_key
-#     TMDB videos (lang filter)    — gated: has_yt_player
-#     IMDB videoStrip (if DE block) — always (German-marked trailer, direct MP4/HLS)
-#     IMDB primary (if EN block)   — always (direct MP4, no player needed)
-#   YouTube search (DE) — gated: has_yt_player + has_own_key
-#   Give up
-#
-# Play phase:
-#   YouTube addon: PlayMedia — ISA recommended
-#   IMDB: xbmc.Player().play(mp4_url) — Kodi native player
-#
-# Before playing: 5s notification popup (upper-right) showing source + language.
-# Poster URL passed as notification icon (Kodi stretches to square).
+# Trailer lookup fuer xStream: Phase 0 TMDB title+year -> tmdb_id (sonst Abbruch), dann je Sprachblock DE, EN, ANY
+# (_runTrailerSearch): KinoCheck API/YT, TMDB videos, IMDB videoStrip (DE) / primary (EN), zuletzt YouTube-Suche.
+# Abspielen: YouTube-Addon per PlayMedia, IMDB ueber xbmc.Player (nativ); vorher 5 s Einblendung mit Quelle/Sprache.
 
 import re
 
-from resources.lib.handler.requestHandler import cRequestHandler, _entpacke  # RandomUA(), Entpacken wie im RH
-from resources.lib.handler import browserProfiles
+from resources.lib.handler.requestHandler import cRequestHandler, _entpacke  # userAgent(), Entpacken wie im RH
+from resources.lib.handler import browserProfile
 from resources.lib.logger import logger
 from resources.lib.config import cConfig
 
@@ -65,10 +45,7 @@ _imdb_cache = {}           # IMDB GraphQL results: imdb_id -> (mp4_url, quality,
 _IMDB_CACHE_TTL = 3600     # 1h cache (CloudFront signed URLs expire ~24h)
 
 
-# ── Log- und Property-Praefix ────────────────────────────────────────────────
-# Feste Werte. Frueher wurden sie aus der Addon-ID abgeleitet, weil dieses Modul
-# auch von xShip genutzt wurde; das ist nicht mehr der Fall. Der Praefix muss
-# 'xstream.trailer' bleiben — daran haengen die Window-Properties weiter unten.
+# Log- und Property-Praefix fest: er muss 'xstream.trailer' bleiben, daran haengen die Window-Properties unten.
 _LOG_TAG = '[xstream.trailer]'                # Log-Praefix
 _PROP_PREFIX = 'xstream.trailer'              # Praefix der Window-Properties
 
@@ -86,13 +63,9 @@ def _log(msg):
 
 def _configureYouTubeAddon():
     """Konfiguriert das YouTube-Addon nach Enable/Install (wizard aus, ISA an)."""
-    # Nachbau von setup_wizard_enabled(False) des YouTube-Addons plus dessen
-    # Endmarker — Schluessel und Werte aus anxdpanic/plugin.video.youtube
-    # (kodion/settings/abstract_settings.py, constants/const_settings.py; 7.4.4,
-    # Master 8f8f257 vom 09.07.2026, gelesen 14.10.2026): forced_runs ist dort
-    # run_required = 1767970800 (Release 10.01.2026 als Unix-Zeit); liegt der
-    # gespeicherte Wert darunter, erzwingt das Addon den Wizard beim naechsten
-    # Start — hebt das YouTube-Addon run_required an, den Wert hier nachziehen.
+    # Nachbau von setup_wizard_enabled(False) des YouTube-Addons plus Endmarker (Schluessel und Werte aus
+    # anxdpanic/plugin.video.youtube, kodion/settings/abstract_settings.py und constants/const_settings.py): liegt
+    # forced_runs unter dessen run_required, erzwingt das Addon den Wizard — hebt es run_required an, hier nachziehen.
     from xbmcaddon import Addon
     yt = Addon('plugin.video.youtube')
     yt.setSetting('kodion.setup_wizard', 'false')
@@ -148,28 +121,23 @@ def _ensureYouTubeAddon():
     return False
 
 
-# ── HTTP helper (eigener Abruf statt cRequestHandler: die API-Abrufe scheitern
-#    still, landen nicht im HTML-Cache und behalten ihre eigenen Timeouts, und
-#    _fetchJSON braucht fuer die Quota-Erkennung den Rumpf einer 403 — den gibt der
-#    requestHandler nicht heraus). Die Kopfzeilen kommen wie bei jedem Abruf aus dem
-#    Browser-Profil. ──────────────────────────────────────────────────────────────
+# HTTP helper — eigener Abruf statt cRequestHandler: die API-Abrufe scheitern still, landen nicht im HTML-Cache,
+# behalten eigene Timeouts, und _fetchJSON braucht fuer die Quota-Erkennung den Rumpf einer 403. Kopfzeilen
+# wie bei jedem Abruf aus dem Browser-Profil.
 
 def _apiRequest(url, data=None, aExtra=()):
-    """urllib-Request mit dem fetch()-Kopfsatz des Browser-Profils (browserProfiles, wie im
-    requestHandler) — bis zum 31.10.2026 gingen hier ein Firefox-UA und sonst nur die nackten
-    urllib-Zeilen raus. Zeilen des Aufrufers (aExtra: Content-Type, Accept, Referer, beim
-    IMDb-Abruf Sec-Fetch-Site) gewinnen wie dort, neue kommen hinten dran; den Referer bildet
-    wie dort das Profil aus dem Wert des Aufrufers. Lesen mit _readBody: das Profil bietet
-    gzip und deflate an."""
+    """urllib-Request mit dem fetch()-Kopfsatz des Browser-Profils (wie im requestHandler): Zeilen des Aufrufers
+    (aExtra) gewinnen, neue kommen hinten dran, den Referer bildet das Profil. Lesen mit _readBody (das Profil
+    bietet gzip und deflate an).
+    """
     from urllib.request import Request
-    sUA = cRequestHandler.RandomUA()
+    sUA = cRequestHandler.userAgent()
     sReferer = next((v for k, v in aExtra if k.lower() == 'referer'), '')
-    aHeaders = browserProfiles.buildHeaders(sUA, url, sReferer, browserProfiles.MODE_API, True, data is not None)
+    aHeaders = browserProfile.buildHeaders(sUA, url, sReferer, browserProfile.MODE_API, True, data is not None)
     dExtra = dict((k.lower(), v) for k, v in aExtra)
-    if aHeaders:
-        dExtra.pop('referer', None)
+    dExtra.pop('referer', None)
     req = Request(url, data=data)
-    for k, v in aHeaders or [('User-Agent', sUA)]:
+    for k, v in aHeaders:
         req.add_header(k, dExtra.pop(k.lower(), v))
     for k, v in aExtra:
         if k.lower() in dExtra:
@@ -178,10 +146,9 @@ def _apiRequest(url, data=None, aExtra=()):
 
 
 def _readBody(resp):
-    """Rumpf einer Antwort oder eines HTTPError, entpackt ueber _entpacke des requestHandlers (urllib
-    entpackt nicht selbst): gzip, deflate in zlib- und roher Form, Unpassendes bleibt roh. Bis zum 02.11.2026
-    eine eigene Kopie, die deflate nur roh kannte — deflate in zlib-Form (RFC 9110) blieb ungelesen und die
-    Quelle still leer (lokal nachgestellt)."""
+    """Rumpf einer Antwort oder eines HTTPError, entpackt ueber _entpacke des requestHandlers (urllib entpackt nicht
+    selbst): gzip, deflate in zlib- und roher Form, Unpassendes bleibt roh.
+    """
     return _entpacke(resp.read(), (resp.headers.get('Content-Encoding') or '').lower(), getattr(resp, 'url', '') or '')
 
 
@@ -236,9 +203,7 @@ def _getYouTubeApiKey():
         key = data.get('keys', {}).get('user', {}).get('api_key', '')
     except Exception:
         pass
-    # Im Log nur WELCHER Schluessel, kein Zeichen daraus (wie _keyName in tmdb/api.py): bis zum 02.11.2026 standen
-    # hier die ersten 8 Zeichen — beim eigenen Schluessel aus dem YouTube-Addon ein Stueck davon (Logs gehen im
-    # Support an Fremde)
+    # Im Log nur WELCHER Schluessel, kein Zeichen daraus (wie _keyName in tmdb/api.py — Logs gehen an Fremde)
     if key:
         _log('YT-apikey: aus dem YouTube-Addon')
         _yt_api_key = key
@@ -268,10 +233,10 @@ def _getUserKey():
 
 
 def _fetchVideoDetails(keys, api_key=None):
-    """Call YouTube Data API v3 to get duration, age-restriction, privacy and category for video IDs.
-    Uses _yt_video_cache to avoid redundant API calls across search steps.
-    Returns dict {video_id: {...}} on success (may be empty if videos are unavailable).
-    Returns None on API failure (no key, dead API, network error)."""
+    """Call YouTube Data API v3 for duration, age-restriction, privacy and category of video IDs (cached in
+    _yt_video_cache). Returns {video_id: {...}} on success (may be empty), None on API failure (no key, dead API,
+    network error).
+    """
     try:
         if _yt_api_dead:
             _log('video-details: API dead, skipping')
@@ -381,7 +346,8 @@ def _filterByDuration(hits, minS=60, maxS=360, api_key=None):
 
 
 def _filterAgeRestricted(hits, api_key=None):
-    """Remove unavailable videos (always) and age-restricted/unlisted/cam-rip.
+    """Remove unavailable videos (always) and age-restricted/unlisted. Used for curated lists (TMDB, KinoCheck), so
+    no cam-rip rule: category 22 holds real trailers there; search results keep it (_filterByDuration).
     Falls back to unfiltered list only if API is completely unavailable (None)."""
     if not hits:
         return []
@@ -396,9 +362,8 @@ def _filterAgeRestricted(hits, api_key=None):
             continue
         aged = d.get('age_restricted', False)
         priv = d.get('unlisted', False)
-        cam  = d.get('cam_rip', False)
-        ok   = not aged and not priv and not cam
-        _log('age-check %s: age=%s unlisted=%s cam=%s %s' % (h['key'], aged, priv, cam, 'SKIP' if not ok else 'OK'))
+        ok   = not aged and not priv
+        _log('age-check %s: age=%s unlisted=%s %s' % (h['key'], aged, priv, 'SKIP' if not ok else 'OK'))
         if ok:
             filtered.append(h)
     return filtered
@@ -426,6 +391,12 @@ def _yearConflict(vtitle, year):
         return False
     # All found years differ from expected — wrong movie
     return True
+
+
+def _titleWithoutYear(title):
+    """Title without a trailing "(YYYY)": list titles carry the year (getTitle), but TMDB search and the YouTube
+    title filters need the plain title."""
+    return re.sub(r'\s*\(\d{4}\)\s*$', '', title or '').strip()
 
 
 def _titleOkChannel(vtitle, title, year=''):
@@ -486,12 +457,10 @@ _BAD_CHANNELS = [
 
 
 def _oembedSanityCheck(video_id, title, year=''):
-    """Last safety check before playing a YouTube search result (global search).
-    Single oEmbed call (free, 0 quota) on the #1 pick. Checks:
-    1. Video still exists (not deleted/private)
-    2. Full title (not truncated) has no year conflict
-    3. Channel name is not obviously wrong (music/gaming/etc.)
-    Returns True if OK to play, False if should skip this step."""
+    """Last safety check before playing a YouTube search result: one oEmbed call (free, 0 quota) on the #1 pick
+    — video still exists, full title has no year conflict, channel not obviously wrong (music/gaming/...).
+    Returns True if OK to play, False if this step should be skipped.
+    """
     data = _oembedFetch(video_id)
     if data is None:
         _log('sanity-check %s: FAIL (unavailable)' % video_id)
@@ -541,11 +510,8 @@ def _tmdbVideos(data, lang=None):
 # ── Source-specific search functions ─────────────────────────────────────────
 
 def _searchKinoCheckAPI(tmdb_id, mediatype='movie', language='de'):
-    """Exact TMDB ID lookup via KinoCheck API. Free, no key required, no YT quota.
-    NOT gated by _yt_api_dead — this uses kinocheck.de, not YouTube API.
-    Returns (hits, api_ok):
-      hits    — list of {name, key} (YouTube videos), empty if no trailer
-      api_ok  — True if API responded (even with no trailer), False on error/timeout
+    """Exact TMDB ID lookup via KinoCheck API (kinocheck.de: free, no key, no YT quota, NOT gated by _yt_api_dead).
+    Returns (hits, api_ok): hits = list of {name, key} (YouTube videos), api_ok = False on error/timeout.
     """
     try:
         endpoint = 'movies' if mediatype == 'movie' else 'shows'
@@ -570,9 +536,8 @@ def _searchKinoCheckAPI(tmdb_id, mediatype='movie', language='de'):
         for v in videos:
             vid = v.get('youtube_video_id', '')
             if vid and vid not in [h['key'] for h in hits]:
-                # categories kommt als Liste ('Trailer', 'Teaser Trailer', 'Trailer'+'Clip'
-                # ...; gemessen 14.10.2026 an 20 Titeln) — bis dahin wurde sie wie ein
-                # String verglichen und kein Zusatzvideo je uebernommen
+                # categories kommt als Liste ('Trailer', 'Teaser Trailer', 'Trailer'+'Clip' ...) — als
+                # String verglichen wuerde kein Zusatzvideo uebernommen
                 cats = v.get('categories') or []
                 if isinstance(cats, str):
                     cats = [cats]
@@ -628,10 +593,9 @@ def _searchKinoCheck(title, year):
 
 
 def _searchYouTube(title, year, lang=''):
-    """Global YouTube search with strict title filter.
-    Single query: "title" year trailer (maxResults=25).
-    Results cached in _yt_search_cache. Cross-language cache hit for same-title movies.
-    Gated by _yt_api_dead flag. Returns list of {name, key}."""
+    """Global YouTube search with strict title filter: one query "title" year trailer (maxResults=25), cached in
+    _yt_search_cache. Gated by _yt_api_dead. Returns list of {name, key}.
+    """
     try:
         if _yt_api_dead:
             _log('YouTube-%s: API dead, skipping' % (lang or 'xx'))
@@ -644,15 +608,6 @@ def _searchYouTube(title, year, lang=''):
         # Check cache — avoid burning 100 units if we already searched this title
         cache_key = (title.lower(), str(year), lang)
         cached_items = _yt_search_cache.get(cache_key)
-        # Cross-language reuse: same title+year already searched in a different lang
-        if cached_items is None:
-            for (t, y, l), items in _yt_search_cache.items():
-                if t == title.lower() and y == str(year) and l != lang:
-                    cached_items = items
-                    _log('YouTube-%s: cross-lang cache hit from %s (%d items, 0 units)'
-                         % (lang or 'xx', l, len(items)))
-                    _yt_search_cache[cache_key] = items
-                    break
         if cached_items is not None:
             _log('YouTube-%s: cache hit for %r year=%s, re-filtering %d items'
                  % (lang or 'xx', title, year, len(cached_items)))
@@ -709,22 +664,21 @@ def _searchYouTube(title, year, lang=''):
 _IMDB_QUALITY_ORDER = ['DEF_1080p', 'DEF_720p', 'DEF_480p', 'DEF_SD']
 
 _IMDB_GRAPHQL_URL = 'https://caching.graphql.imdb.com/'
-# PFLICHT-Header: IMDB beantwortet die GraphQL-API seit Ende Juli 2026 nur noch MIT
-# Referer, sonst HTTP 403. Ein Origin-Header allein reicht NICHT (ebenfalls 403).
+# Ausloesende Seite beider GraphQL-Abrufe (IMDBs Web-App): das Profil bildet daraus Referer und Origin.
 _IMDB_REFERER = 'https://www.imdb.com/'
-# Zeilen beider GraphQL-Abrufe. Sec-Fetch-Site same-site: die Seite www.imdb.com fragt die Schwester-Subdomain
-# caching.graphql.imdb.com — Firefox schickt dafuer same-site (Mitschnitt Firefox 159 de 01.11.2026, fetch() GET und
-# POST JSON an eine Schwester-Subdomain). Das Profil kennt kein same-site (dafuer braeuchte es die Public Suffix List,
-# die Kodis Python nicht hat), deshalb setzt es dieser einzige bekannte Fall selbst.
+# PFLICHT-Header x-imdb-client-name: ohne ihn antwortet IMDBs GraphQL-API mit 403, auch mit Referer und Origin.
+# Der Wert ist die Kennung von IMDBs Web-App.
+_IMDB_CLIENT = 'imdb-web-next'
+# Zeilen beider GraphQL-Abrufe. Sec-Fetch-Site same-site: www.imdb.com fragt die Schwester-Subdomain
+# caching.graphql.imdb.com, Firefox schickt dafuer same-site (Firefox-Mitschnitt). Das Profil kennt kein same-site
+# (braeuchte die Public Suffix List, die Kodis Python nicht hat), deshalb setzt es dieser bekannte Fall selbst.
 _IMDB_EXTRA = (('Content-Type', 'application/json'), ('Accept', 'application/json'), ('Referer', _IMDB_REFERER),
-               ('Sec-Fetch-Site', 'same-site'))
+               ('x-imdb-client-name', _IMDB_CLIENT), ('Sec-Fetch-Site', 'same-site'))
 # Minimal GraphQL query: fetches primary video + CloudFront-signed playback URLs (~3 KB response)
 _IMDB_GRAPHQL_QUERY = '{"query":"query($id:ID!){title(id:$id){primaryVideos(first:1){edges{node{id name{value}playbackURLs{mimeType url videoDefinition}}}}}}","variables":{"id":"%s"}}'
 
-# videoStrip: full video list (NOT just the primary). Die Sprache liest der Code
-# aus dem Videonamen (Marker unten). IMDB fuehrt am Video zwar ein Feld
-# primaryLanguage (ISO-Code; gemessen 14.10.2026: 'de' am "(German Trailer)"
-# von River, 'en' an allen uebrigen), der Code fragt es bisher nicht ab.
+# videoStrip: full video list (NOT just the primary). Die Sprache liest der Code aus dem Videonamen (Marker
+# unten); IMDBs Feld primaryLanguage am Video (ISO-Code) fragt er nicht ab.
 _IMDB_VIDEOSTRIP_QUERY = '{"query":"query($id:ID!){title(id:$id){videoStrip(first:40){edges{node{id name{value}contentType{displayName{value}}playbackURLs{mimeType url videoDefinition}}}}}}","variables":{"id":"%s"}}'
 # Markers IMDB uses in localized German trailer names, e.g. "Season 1 (German Trailer)".
 _DE_TRAILER_MARKERS = ('german', 'deutsch')
@@ -804,14 +758,10 @@ def _searchIMDB(imdb_id):
 
 
 def _searchIMDBVideoStrip(imdb_id, lang='de'):
-    """IMDB videoStrip lookup for a trailer in a given language.
-    The language is parsed from the video name (IMDB's per-video field
-    primaryLanguage is not queried, see _IMDB_VIDEOSTRIP_QUERY above)
-    (e.g. 'River: Season 1 (German Trailer)'): lang='de' -> name MUST carry a
-    German marker; lang='en' (or other) -> name must NOT (the original/English cut, the
-    DE-dubbed one is left to the DE block). Direct MP4/HLS playback, no YouTube needed.
-    Returns (url, quality, name); ('', '', '') on miss. Not cached (signed URLs expire,
-    runs at most once per language block per request)."""
+    """IMDB videoStrip lookup for a trailer in a given language, parsed from the video name ('River: Season 1 (German
+    Trailer)'): lang='de' -> name MUST carry a German marker, other langs -> must NOT. Direct MP4/HLS, no YouTube.
+    Returns (url, quality, name), ('', '', '') on miss; not cached (signed URLs expire).
+    """
     import json
     if not imdb_id:
         return ('', '', '')
@@ -858,10 +808,8 @@ def _searchIMDBVideoStrip(imdb_id, lang='de'):
 # ── Notification + playback ───────────────────────────────────────────────────
 
 def _notify(search_title, step, source, vtype, lang, poster):
-    """5-second notification popup (upper-right).
-    Heading: search title used (DE or EN).
-    Message: source - type [lang]  e.g. 'TMDB - Trailer [DE]'
-    If lang is empty (e.g. IMDB): 'IMDB - Trailer'
+    """5-second notification popup (upper-right): heading = search title used (DE or EN), message = source - type
+    [lang], e.g. 'TMDB - Trailer [DE]' (without lang: 'IMDB - Trailer').
     """
     try:
         import xbmcgui
@@ -953,17 +901,9 @@ def _playDirect(url, step, source, vtype, lang, poster, search_title):
 def _runTrailerSearch(tmdb_id, mediatype, title, en_title, year, poster,
                       imdb_id, languages, has_yt_player, has_own_key,
                       tmdb_videos):
-    """Per-language priority block search.
-
-    languages:   Sprachen der benannten Bloecke in Reihenfolge, von playTrailer fest ['de']
-    tmdb_videos: single pre-fetched TMDB /videos response (all languages)
-
-    Block list = languages + EN (if missing) + ANY.
-    Per block: KC API -> KC YT (if DE) -> TMDB -> IMDB videoStrip (if DE) / IMDB primary (if EN).
-    After all blocks: YouTube search per language in `languages`, then give up.
-
-    Returns dict on success: {'found_lang': 'DE', 'source': 'IMDB'|'KinoCheck'|...}
-    Returns None on give-up (no trailer found).
+    """Per-language priority block search: blocks = languages (from playTrailer fixed ['de']) + EN + ANY; per
+    block KC API -> KC YT (DE) -> TMDB -> IMDB videoStrip (DE) / IMDB primary (EN), then YouTube search per
+    language. tmdb_videos = pre-fetched TMDB /videos. Returns {'found_lang', 'source'} or None (no trailer).
     """
     import xbmcgui
 
@@ -1014,7 +954,7 @@ def _runTrailerSearch(tmdb_id, mediatype, title, en_title, year, poster,
             if (lang == 'de' or (is_any and 'de' not in languages)) and has_own_key:
                 step += 1
                 _log('--- [%s] KinoCheck YT channel ---' % lang_label)
-                kc_raw = _searchKinoCheck(lang_title, year)
+                kc_raw = _searchKinoCheck(_titleWithoutYear(lang_title) or lang_title, year)
                 kc_hit = _filterByDuration(kc_raw, api_key=_vf)
                 _log('[%s] KC-YT: raw=%d filtered=%d' % (lang_label, len(kc_raw), len(kc_hit)))
                 if kc_hit:
@@ -1068,7 +1008,7 @@ def _runTrailerSearch(tmdb_id, mediatype, title, en_title, year, poster,
         user_key = _getUserKey()  # search uses user's own key (not built-in)
         for yt_lang in languages:
             step += 1
-            yt_title = en_title if yt_lang == 'en' else title
+            yt_title = _titleWithoutYear(title) or title
             yt_upper = yt_lang.upper()
             _log('--- YouTube-%s search ---' % yt_upper)
             yt_raw = _searchYouTube(yt_title, year, lang=yt_lang)
@@ -1076,7 +1016,7 @@ def _runTrailerSearch(tmdb_id, mediatype, title, en_title, year, poster,
             _log('YouTube-%s: raw=%d filtered=%d' % (yt_upper, len(yt_raw), len(yt_hit)))
             if yt_hit and _oembedSanityCheck(yt_hit[0]['key'], yt_title, year):
                 _play(yt_hit[0]['key'], step, 'YouTube', 'Trailer',
-                      yt_upper, poster, yt_title)
+                      yt_upper, poster, title)
                 return {'found_lang': yt_upper, 'source': 'YouTube'}
 
     # ── Give up ───────────────────────────────────────────────────
@@ -1087,18 +1027,9 @@ def _runTrailerSearch(tmdb_id, mediatype, title, en_title, year, poster,
 # ── Entry point ──────────────────────────────────────────────────────────────
 
 def playTrailer(tmdb_id, mediatype='movie', title='', year='', poster=''):
-    """Trailer wrapper — detects capabilities, pre-fetches TMDB data,
-    then calls _runTrailerSearch().
-
-    Args:
-        tmdb_id:   TMDB numeric ID (string), or empty for Phase 0 resolution
-        mediatype: 'movie' or 'tv' ('tvshow' wird auf 'tv' gemappt)
-        title:     display title (for YouTube fallback searches)
-        year:      release year string
-        poster:    poster image URL (shown as notification icon)
-
-    Sprache fuer Kontextmenue und TMDB-Dialog gleich: zuerst Deutsch, dann Englisch, dann was
-    TMDB sonst fuehrt (_runTrailerSearch), ohne Einstellung (so entschieden am 01.11.2026).
+    """Trailer wrapper — detects capabilities, pre-fetches TMDB data, then calls _runTrailerSearch(). Args: tmdb_id
+    (or empty for Phase 0), mediatype 'movie'/'tv' ('tvshow' -> 'tv'), title, year, poster (notification icon).
+    Sprache fuer Kontextmenue und TMDB-Dialog gleich: Deutsch, Englisch, dann der Rest (_runTrailerSearch).
     """
     import xbmc, xbmcgui
     from resources.lib.tmdb.api import cTMDB
@@ -1109,17 +1040,15 @@ def playTrailer(tmdb_id, mediatype='movie', title='', year='', poster=''):
     url_type  = 'movie' if mediatype == 'movie' else 'tv'
     title_key = 'title' if mediatype == 'movie' else 'name'
 
-    # ── Sprachen ────────────────────────────────────────────────────────
-    # Fest die TMDB-Sprache (Deutsch); Englisch und den Block "alle uebrigen" haengt
-    # _runTrailerSearch an. Bis zum 01.11.2026 kamen die bevorzugte Sprache der Hoster-Einstellungen
-    # (bei "Alle Sprachen" Kodis Sprache) und Kodis Sprache dazu — die Einstellung gehoert den Hostern.
+    # Sprachen: fest die TMDB-Sprache (Deutsch); Englisch und den Block "alle uebrigen" haengt _runTrailerSearch an
+    # — die bevorzugte Sprache der Hoster-Einstellungen gehoert den Hostern.
     languages = [cTMDB.TMDB_LANGUAGE]
     _log('Languages: %s' % languages)
 
     # ── Phase 0: resolve TMDB ID from title search ──────────────────────
     if not tmdb_id:
         _log('Phase 0: resolving TMDB ID for title=%r year=%s mediatype=%s' % (title, year, mediatype))
-        search_title = re.sub(r'\s*\(\d{4}\)\s*$', '', title).strip() if title else ''
+        search_title = _titleWithoutYear(title)
         if search_title:
             try:
                 tmdb_search = cTMDB()

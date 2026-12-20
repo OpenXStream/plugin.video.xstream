@@ -17,7 +17,7 @@ import threading
 import http.client
 
 from resources.lib.config import cConfig
-from resources.lib.handler import browserProfiles
+from resources.lib.handler import browserProfile
 from resources.lib.logger import logger
 from resources.lib.cache import cCache
 from resources.lib.tools import infoDialog
@@ -31,12 +31,9 @@ from http.client import HTTPException
 from contextlib import contextmanager
 from functools import partial
 
-# Rueckgabewerte von request() im Fehlerfall. request() wirft NICHT, sondern
-# liefert einen dieser Klartexte zurueck. Bei einer HTML-Seite faellt das nicht
-# weiter auf: ein Regex findet darin nichts, die Site zeigt eine leere Liste.
-# Wer die Antwort dagegen als JSON auswertet, MUSS den Fehlerfall hier erkennen
-# koennen — deshalb stehen die Texte an einer Stelle und werden unten in den
-# Fehlerzweigen von hier genommen, statt sie doppelt zu pflegen.
+# Rueckgabewerte von request() im Fehlerfall: request() wirft NICHT, sondern liefert einen dieser Klartexte — eine
+# HTML-Site zeigt dann eine leere Liste, wer JSON auswertet, MUSS den Fehlerfall hier erkennen. Deshalb stehen die
+# Texte an einer Stelle und die Fehlerzweige unten nehmen sie von hier.
 ERR_UNREACHABLE = 'SEITE NICHT ERREICHBAR'
 ERR_CLOUDFLARE = 'CLOUDFLARE-SCHUTZ AKTIV'
 ERR_DDOS = 'DDOS GUARD SCHUTZ'
@@ -44,30 +41,19 @@ ERR_TIMEOUT = 'TIMEOUT'
 ERR_URL = 'URL FEHLER'
 REQUEST_ERRORS = (ERR_UNREACHABLE, ERR_CLOUDFLARE, ERR_DDOS, ERR_TIMEOUT, ERR_URL)
 
-# Merkmale der DDoS-Guard-Pruefseite (Titel, eigene Skripte, Pruefdienst; aus einer
-# echten Pruefseite, 09.10.2026) — einer genuegt. Der Header `server: ddos-guard`
-# steht dagegen auf JEDER Antwort einer Seite dahinter, auch auf einer normalen 404
-# oder 502 des Ursprungs (gemessen 09.10.2026 an serienstream, filmo, aniworld), und
-# taugt deshalb nicht als Merkmal.
+# Merkmale der DDoS-Guard-Pruefseite (Titel, eigene Skripte, Pruefdienst; aus einer echten Pruefseite) — einer
+# genuegt. Der Header `server: ddos-guard` steht auf JEDER Antwort einer Seite dahinter (auch auf 404 oder 502 des
+# Ursprungs) und taugt deshalb nicht als Merkmal.
 DDOS_GUARD_MARKERS = ('check.ddos-guard.net', '/.well-known/ddos-guard/', '<title>ddos-guard</title>')
 
-# DNS-Bypass: die per DoH aufgeloeste IP wird THREAD-LOKAL an den Hostnamen gebunden
-# und beim Verbindungsaufbau von den eigenen Handlern unten benutzt. Frueher lief das
-# ueber einen prozessweiten Tausch von socket.getaddrinfo — der leckte zwischen Threads
-# (parallele Abrufe: checkDomain im Service, Prefetch der Sites, globale Suche): sobald
-# ein Thread fertig war, verlor der naechste seine Zuordnung, und ein alter Patch blieb
-# liegen (28.09.2026 am Code provoziert). Thread-lokal sieht jeder Thread nur seine
-# eigene Zuordnung, nach dem Abruf ist sie weg. Die IP kommt je Abruf frisch aus
-# __doh_request (bewusst kein Cache, siehe dort).
+# DNS-Bypass: die per DoH aufgeloeste IP wird THREAD-LOKAL an den Hostnamen gebunden und beim Verbindungsaufbau von
+# den eigenen Handlern unten benutzt — ein prozessweiter Tausch von socket.getaddrinfo leckte zwischen parallelen
+# Threads. Nach dem Abruf ist die Zuordnung weg; die IP kommt je Abruf frisch aus __doh_request (kein Cache).
 _dohPins = threading.local()
 
-# Hat der Handler in DIESEM Thread einen Abruffehler gemeldet (Einblendung oder Fenster)? cGui.showInfo laesst
-# dann die allgemeine Leer-Meldung weg, cGui.showError die allgemeine Hoster-Meldung — sonst kamen zwei Hinweise
-# fuer einen Klick, etwa bei der kinoger-Suche hinter Cloudflare „CloudFlare-Schutz aktiv" und direkt danach
-# „Kein Eintrag gefunden" (26.10.2026). Thread-lokal wie _dohPins: die globale Suche ruft die Sites in eigenen Threads ab, und ihre
-# Sammelmeldung im Haupt-Thread bleibt davon unberuehrt. Jeder Kodi-Aufruf ist ein frischer Interpreter
-# (kein reuselanguageinvoker), der Merker beginnt also mit jedem Klick leer. Auch captcha_helper._solved
-# setzt ihn, wenn es ein gescheitertes Captcha gemeldet hat.
+# Hat der Handler in DIESEM Thread einen Abruffehler gemeldet (Einblendung oder Fenster)? Dann lassen cGui.showInfo
+# und cGui.showError ihre allgemeine Meldung weg (sonst zwei Hinweise fuer einen Klick). Thread-lokal wie _dohPins,
+# jeder Kodi-Aufruf beginnt leer; auch captcha_helper._solved setzt ihn nach einem gemeldeten Captcha-Fehlschlag.
 _errorShown = threading.local()
 
 
@@ -79,15 +65,9 @@ def _markErrorShown():
     _errorShown.flag = True
 
 
-# Laeuft gerade der Hosterlink-Schritt (hoster.py um den Aufruf der Hosterlink-Funktion der Site)? Dann bleiben die
-# Fehlerfenster des Handlers (Adresse + Fehlertext bei 4xx/5xx, URLError, HTTPException, OSError, CUII) aus und es
-# gibt nur die Logzeile: ein toter Hosterlink ist fuer den Nutzer „Stream nicht verfuegbar", das meldet hoster.py mit
-# EINER Einblendung — das Fenster blockierte dort je totem Hoster einmal, im Auto-Modus bei zwei toten Hostern zweimal
-# (filmo 26.10.2026: /n/<token> 404 je VOE-Link). Die Einblendungen (Cloudflare, DDoS-Guard, Timeout) bleiben, sie
-# blockieren nicht und sagen, woran es lag; bei ihnen entfaellt dafuer die Meldung von hoster.py (cGui.showError).
-# Seitenabrufe (Listen, Hosterliste) sind nicht betroffen, dort bleibt das Fenster mit der vollen Adresse (so entschieden
-# am 25.08.2026). Prozessweit statt thread-lokal: der Hosterlink-Schritt ist der einzige Weg dieses Aufrufs, und ein
-# Thread, den eine Site dabei startet, soll genauso still bleiben.
+# Laeuft gerade der Hosterlink-Schritt (hoster.py)? Dann bleiben die Fehlerfenster des Handlers aus, nur die
+# Logzeile: ein toter Hosterlink meldet hoster.py mit EINER Einblendung (das Fenster blockierte je totem Hoster).
+# Einblendungen bleiben; Seitenabrufe behalten das Fenster. Prozessweit, auch fuer Threads der Site in diesem Schritt.
 _quietWindows = {'flag': False}
 
 
@@ -105,17 +85,10 @@ def _windowsQuiet():
     return _quietWindows['flag']
 
 
-# RedirectFilter hat eine CUII-Weiterleitung verweigert und gemeldet — request() bekommt dieselbe Antwort gleich
-# darauf als HTTPError 3xx und laesst dann das eigene Fenster weg. Thread-lokal wie _errorShown.
-_cuiiRefused = threading.local()
-
-
 def _dohPin(host):
-    # Liefert die gepinnte IP fuer 'host' (ohne Port, klein) oder None. Laeuft gerade ein Abruf mit DNS-Umgehung
-    # (Resolver im Thread gesetzt, _doh_resolution), wird ein noch unbekannter Host hier per DoH aufgeloest und fuer
-    # den Rest des Abrufs gemerkt — so gilt die Umgehung fuer JEDEN Hop, auch nach einer Weiterleitung auf einen
-    # anderen Host. Bis zum 02.11.2026 galt sie nur fuer den ersten: der zweite Name lief ueber das System-DNS
-    # (lokal nachgestellt). Ein Fehlschlag wird als '' gemerkt, damit derselbe Abruf nicht erneut fragt.
+    # Liefert die gepinnte IP fuer 'host' (ohne Port, klein) oder None. Laeuft ein Abruf mit DNS-Umgehung
+    # (Resolver im Thread, _doh_resolution), wird ein unbekannter Host hier per DoH aufgeloest und gemerkt —
+    # so gilt die Umgehung fuer JEDEN Hop, auch nach Weiterleitung. Ein Fehlschlag wird als '' gemerkt.
     host = (host or '').split(':')[0].lower()
     ip_map = getattr(_dohPins, 'ip_map', None)
     if ip_map is None:
@@ -128,11 +101,10 @@ def _dohPin(host):
 
 @contextmanager
 def _doh_resolution(hostname, ip, resolver=None):
-    """Bindet 'hostname' fuer die Dauer des Blocks im AKTUELLEN Thread an 'ip'; mit resolver loest der Block
-    jeden Host, mit dem er sich verbindet, bei der ersten Verbindung selbst per DoH auf (_dohPin). Ohne ip und
-    resolver passiert nichts. Das TLS-Zertifikat bleibt gueltig, weil die Verbindung weiterhin den echten
-    Hostnamen kennt (SNI + Cert-Hostname stimmen) — nur die TCP-Verbindung geht zur IP statt zur DNS-Antwort
-    des Systems. Nach dem Block gilt wieder genau der Stand davor."""
+    """Bindet 'hostname' fuer die Dauer des Blocks im AKTUELLEN Thread an 'ip'; mit resolver loest der Block jeden Host
+    bei der ersten Verbindung per DoH auf (_dohPin). Das TLS-Zertifikat bleibt gueltig, SNI und Cert-Hostname sind
+    der echte Name — nur die TCP-Verbindung geht zur IP. Nach dem Block gilt wieder der Stand davor.
+    """
     if not ip and resolver is None:
         yield
         return
@@ -154,14 +126,10 @@ def _doh_resolution(hostname, ip, resolver=None):
 
 
 def _entpacke(data, sEncoding, sUrl='', bStreng=False):
-    """Rumpf nach Content-Encoding entpacken wie ein Browser. deflate kommt in zlib-Form (RFC 9110, so senden es
-    nginx und Apache) oder roh, probiert wird beides; was gar nicht passt (als gzip ausgewiesener Klartext), bleibt
-    roh. Ein ABGESCHNITTENER Strom (Verbindung mittendrin weg, Laenge unbekannt oder Strom in sich unvollstaendig —
-    zlib meldet es ueber eof) wirft mit bStreng IncompleteRead wie _rumpf bei kurzer Content-Length: der Aufrufer
-    meldet den abgebrochenen Abruf, und die halbe Seite landet nicht als vollstaendige Antwort im Cache (bis zum
-    02.11.2026 stand sie dort bis cacheTime). Ohne bStreng (Fehlerseite, Trailer) liefert er, was
-    ankam, und wirft nie. Bis zum 02.11.2026 nahm der Erfolgszweig nur rohes deflate und heiles gzip an — alles
-    andere warf zlib.error als Skriptfehler (lokal nachgestellt)."""
+    """Rumpf nach Content-Encoding entpacken wie ein Browser: deflate in zlib-Form oder roh, was gar nicht passt, bleibt
+    roh. Ein ABGESCHNITTENER Strom wirft mit bStreng IncompleteRead wie _rumpf bei kurzer Content-Length (die
+    halbe Seite landet nicht im Cache); ohne bStreng (Fehlerseite, Trailer) liefert er, was ankam, und wirft nie.
+    """
     if sEncoding in ('gzip', 'x-gzip'):   # x-gzip = gzip (RFC 9110)
         aWbits = (zlib.MAX_WBITS | 16,)
     elif sEncoding == 'deflate':
@@ -186,10 +154,9 @@ def _entpacke(data, sEncoding, sUrl='', bStreng=False):
     return data
 
 
-# Gesamtfrist fuer das Lesen eines Rumpfs: der Lese-Timeout (requestTimeout) gilt je Stueck, ein tropfender Server (ein
-# paar Bytes je Sekunde, nie eine Pause laenger als der Timeout) hielt den Aufruf bis zum 02.11.2026 beliebig lange (lokal
-# nachgestellt). Frist = RUMPF_FAKTOR x requestTimeout, mindestens RUMPF_MINDESTFRIST Sekunden —
-# Seiten und JSON-Antworten sind klein, Dateien laedt der requestHandler nicht (updateManager nutzt requests).
+# Gesamtfrist fuer das Lesen eines Rumpfs: der Lese-Timeout gilt je Stueck, ein tropfender Server hielte den Aufruf
+# sonst beliebig lange. Frist = RUMPF_FAKTOR x requestTimeout, mindestens RUMPF_MINDESTFRIST Sekunden (Seiten und JSON
+# sind klein, Dateien laedt der requestHandler nicht).
 RUMPF_MINDESTFRIST = 60
 RUMPF_FAKTOR = 6
 
@@ -222,10 +189,9 @@ _CP1252_LABELS = ('iso-8859-1', 'iso8859-1', 'iso_8859-1', 'latin1', 'latin-1', 
 
 
 def _text(data, sCharset):
-    """Bytes -> Text im Zeichensatz der Antwort: Content-Type, sonst <meta charset> im Kopf der Seite, sonst UTF-8 — so
-    liest es ein Browser, die Latin-1-Familie wie dort als windows-1252. Bis zum 02.11.2026 immer UTF-8: eine
-    iso-8859-1-Seite kam mit Ersatzzeichen statt Umlauten (lokal nachgestellt). Ein unbekannter
-    Name faellt auf UTF-8 zurueck."""
+    """Bytes -> Text im Zeichensatz der Antwort: Content-Type, sonst <meta charset> im Kopf der Seite, sonst
+    UTF-8 — wie ein Browser, die Latin-1-Familie als windows-1252. Ein unbekannter Name faellt auf UTF-8 zurueck.
+    """
     if not sCharset:
         m = re.search(rb'<meta[^>]+charset=["\']?\s*([\w-]+)', data[:2048], re.I)
         if m:
@@ -240,13 +206,9 @@ def _text(data, sCharset):
     return data.decode('utf-8', 'replace')
 
 
-# Eine Cookie-Dose je Cookie-Datei fuer die Dauer des Aufrufs (= Prozess): Sitzungs-Cookies ohne Ablauf wandern so von
-# Antwort N zu Abruf N+1 desselben Klicks (in die Datei kommen sie nicht, save laesst discard-Cookies weg), und jeder
-# Abruf legt neue Cookies in DIESELBE Dose, die danach gespeichert wird. Bis zum 02.11.2026 hielt persistent_openers je
-# Domain den Opener des ersten Abrufs samt dessen Dose: Sitzungs-Cookies trug das implizit mit, aber ab dem zweiten
-# Abruf einer Domain landeten neue Cookies (auch die eines 302-Hops) nur dort — weder mitgeschickt noch gespeichert
-# (lokal nachgestellt). Die Datei wird vor jedem
-# Abruf nachgeladen, weil setCookie() und andere Prozesse (Dienst, zweiter Aufruf) sie schreiben.
+# Eine Cookie-Dose je Cookie-Datei fuer die Dauer des Aufrufs (= Prozess): Sitzungs-Cookies wandern so von Antwort N
+# zu Abruf N+1 desselben Klicks, und jeder Abruf legt neue Cookies (auch eines 302-Hops) in DIESELBE Dose, die danach
+# gespeichert wird. Die Datei wird vor jedem Abruf nachgeladen (setCookie() und andere Prozesse schreiben sie).
 _cookieJars = {}
 _cookieJarsLock = threading.Lock()
 
@@ -256,32 +218,91 @@ def _cookieJar(sPfad, bIgnoreDiscard, bIgnoreExpired):
         oJar = _cookieJars.get(sPfad)
         if oJar is None:
             oJar = _cookieJars[sPfad] = LWPCookieJar(filename=sPfad)
-    try:
-        oJar.load(ignore_discard=bIgnoreDiscard, ignore_expires=bIgnoreExpired)
-    except Exception as e:
-        logger.debug(e)
+        # Vor dem ersten Cookie einer Domain ist die Datei leer (load() wiese sie als fremdes Format ab) oder
+        # fehlt: nichts zu lesen. Lesen und Speichern unter derselben Sperre (save() leert die Datei vor dem
+        # Schreiben); fremde Skripte kennen die Sperre nicht: ein gescheitertes Lesen wird einmal wiederholt.
+        for bLetzter in (False, True):
+            try:
+                if os.path.getsize(sPfad):
+                    oJar.load(ignore_discard=bIgnoreDiscard, ignore_expires=bIgnoreExpired)
+                break
+            except FileNotFoundError:
+                break
+            except Exception as e:
+                if bLetzter:
+                    logger.error(' -> [requestHandler]: Failed load cookie: %s' % e)
+                else:
+                    logger.info(' -> [requestHandler]: Cookie-Datei nicht lesbar, zweiter Versuch: %s' % e)
     return oJar
 
 
-# Die zwei SSL-Kontexte (mit und ohne Pruefung) einmal je Prozess: create_default_context liest die Zertifikate ein
-# (5-7 ms je Aufruf auf einem PC, auf einem Stick mehr) — bis zum 02.11.2026 geschah das ueber den gecachten Opener
-# nur beim ersten Abruf einer Domain, seit dem Wegfall von persistent_openers sonst bei jedem Abruf.
+# ZERTIFIKATSPRUEFUNG bei jedem HTTPS-Abruf (Name und Aussteller), abschaltbar ueber „SSL Zertifikate pruefen" fuer
+# Abrufe ohne Schluessel. Erst gegen certifi (gleich auf jeder Plattform), bei unbekanntem Aussteller EIN Versuch gegen
+# den System-Speicher (Virenscanner, Firmen-Proxy); Nachsicht nur beim Datum, mit Warnung. Kontexte einmal je Prozess.
 _sslContexts = {}
+_sslContextLock = threading.Lock()
+# Fehlernummern der Pruefung (OpenSSL, x509_vfy.h): 9 Zertifikat noch nicht gueltig, 10 abgelaufen — und die
+# Faelle „Aussteller unbekannt": 2 und 20 Aussteller nicht gefunden, 18 und 19 selbst ausgestellt (einzeln, in der
+# Kette), 21 erstes Zertifikat nicht pruefbar. Ein falscher Name (62) bekommt keinen zweiten Versuch.
+_ZERT_DATUM = (9, 10)
+_ZERT_AUSSTELLER = (2, 18, 19, 20, 21)
+# X509_V_FLAG_NO_CHECK_TIME (OpenSSL, x509_vfy.h): die Pruefung ohne den Blick aufs Datum. Python fuehrt die
+# Konstante nicht (abgelaufen wird angenommen; falscher Name, selbst ausgestellt, unbekannter Aussteller und
+# unvollstaendige Kette bleiben abgelehnt).
+_X509_NO_CHECK_TIME = 0x200000
+# Der Kontext, mit dem ein Host in diesem Aufruf zuletzt durchkam (Speicher des Systems, Nachsicht beim Datum):
+# der naechste Abruf an denselben Host beginnt damit statt wieder mit dem Versuch, der scheitert. Nur eine
+# Abkuerzung: lehnt der gemerkte Kontext ab, beginnt die Pruefung einmal von vorn.
+_zertWahl = {}
 
 
-def _sslContext(bVerify):
-    oContext = _sslContexts.get(bVerify)
+def _sslContext(bVerify, bSystem=False, bOhneDatum=False):
+    key = (True, bool(bSystem), bool(bOhneDatum)) if bVerify else (False, False, False)
+    oContext = _sslContexts.get(key)
     if oContext is None:
-        if bVerify:
-            oContext = ssl.create_default_context(cafile=certifi.where())
-            oContext.check_hostname = True
-            oContext.verify_mode = ssl.CERT_REQUIRED
-        else:
-            oContext = ssl.create_default_context()
-            oContext.check_hostname = False
-            oContext.verify_mode = ssl.CERT_NONE
-        _sslContexts[bVerify] = oContext
+        with _sslContextLock:
+            oContext = _sslContexts.get(key)
+            if oContext is None:
+                if bVerify:
+                    oContext = ssl.create_default_context() if bSystem else ssl.create_default_context(cafile=certifi.where())
+                    oContext.check_hostname = True
+                    oContext.verify_mode = ssl.CERT_REQUIRED
+                    if bOhneDatum:
+                        oContext.verify_flags |= _X509_NO_CHECK_TIME
+                else:
+                    oContext = ssl.create_default_context()
+                    oContext.check_hostname = False
+                    oContext.verify_mode = ssl.CERT_NONE
+                _sslContexts[key] = oContext
     return oContext
+
+
+def _kontextArt(oContext):
+    # (prueft, Speicher des Systems, ohne Datum) eines Kontexts aus _sslContext — None fuer einen fremden
+    for key, oBekannt in list(_sslContexts.items()):
+        if oBekannt is oContext:
+            return key
+    return None
+
+
+def _zertNachsicht(oContext, e):
+    """Lohnt nach einem abgelehnten Zertifikat ein weiterer Versuch? Liefert den Kontext dafuer oder None.
+    Jeder Schritt schaltet genau eine Stufe weiter (Speicher des Systems, Nachsicht beim Datum), es bleibt also
+    bei hoechstens zwei weiteren Versuchen."""
+    aArt = _kontextArt(oContext)
+    if not aArt or not aArt[0]:
+        return None
+    iCode = getattr(e, 'verify_code', None)
+    try:
+        if iCode in _ZERT_DATUM and not aArt[2]:
+            return _sslContext(True, aArt[1], True)
+        if iCode in _ZERT_AUSSTELLER and not aArt[1]:
+            return _sslContext(True, True, aArt[2])
+    except Exception as eKontext:
+        # der Speicher des Systems laesst sich nicht laden oder die TLS-Bibliothek kennt den Schalter nicht:
+        # dann bleibt es bei der Ablehnung
+        logger.error(' -> [requestHandler]: kein zweiter Kontext fuer die Zertifikatspruefung: %s' % eKontext)
+    return None
 
 
 class _PinnedHTTPConnection(http.client.HTTPConnection):
@@ -303,26 +324,59 @@ class _PinnedHTTPConnection(http.client.HTTPConnection):
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
-    # Wie oben, danach TLS mit server_hostname=Hostname: SNI und Zertifikatspruefung
-    # laufen gegen den echten Namen, nicht gegen die IP.
+    # Jede HTTPS-Verbindung des Handlers: mit Pin zur IP wie oben, sonst wie die Stdlib — TLS mit server_hostname=
+    # Hostname (SNI und Pruefung gegen den echten Namen). Lehnt die Pruefung ab, entscheidet _zertNachsicht ueber einen
+    # weiteren Versuch (Regeln bei _sslContexts).
     def __init__(self, host, ip=None, **kwargs):
         super().__init__(host, **kwargs)
         self._pinned_ip = ip
 
     def connect(self):
-        if not self._pinned_ip:
-            return super().connect()
-        self.sock = self._create_connection((self._pinned_ip, self.port), self.timeout, self.source_address)
-        try:
-            self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        except OSError:
-            pass
-        if self._tunnel_host:
-            self._tunnel()
-            server_hostname = self._tunnel_host
+        sName = self._tunnel_host if self._tunnel_host else self.host
+        oContext = self._context
+        aBasis = _kontextArt(oContext)
+        bGemerkt = aBasis == (True, False, False) and sName in _zertWahl
+        if bGemerkt:
+            oContext = _sslContext(True, *_zertWahl[sName])
+        eDatum = None
+        while True:
+            try:
+                self._verbinde(oContext, sName)
+                break
+            except ssl.SSLCertVerificationError as e:
+                oWeiter = _zertNachsicht(oContext, e)
+                if oWeiter is None and bGemerkt:
+                    # der gemerkte Kontext passt nicht mehr (anderes Zertifikat als beim letzten Abruf)
+                    bGemerkt = False
+                    _zertWahl.pop(sName, None)
+                    oContext, eDatum = self._context, None
+                    continue
+                if oWeiter is None:
+                    e.xsHost = sName    # fuer die Meldung in request(): der Host, dessen Zertifikat abgelehnt wurde
+                    raise
+                if getattr(e, 'verify_code', None) in _ZERT_DATUM:
+                    eDatum = e
+                oContext = oWeiter
+        aArt = _kontextArt(oContext)
+        if aBasis == (True, False, False) and aArt and aArt != aBasis and _zertWahl.get(sName) != aArt[1:]:
+            _zertWahl[sName] = aArt[1:]
+            if eDatum is not None:
+                logger.warning(' -> [requestHandler]: Zertifikat von %s abgelaufen oder noch nicht gueltig (%s) — '
+                               'Name und Aussteller sind geprueft, die Verbindung laeuft weiter'
+                               % (sName, getattr(eDatum, 'verify_message', None) or eDatum))
+
+    def _verbinde(self, oContext, sName):
+        if self._pinned_ip:
+            self.sock = self._create_connection((self._pinned_ip, self.port), self.timeout, self.source_address)
+            try:
+                self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+            if self._tunnel_host:
+                self._tunnel()
         else:
-            server_hostname = self.host
-        self.sock = self._context.wrap_socket(self.sock, server_hostname=server_hostname)
+            http.client.HTTPConnection.connect(self)
+        self.sock = oContext.wrap_socket(self.sock, server_hostname=sName)
 
 
 class _PinnedHTTPHandler(HTTPHandler):
@@ -335,14 +389,11 @@ class _PinnedHTTPHandler(HTTPHandler):
 
 
 class _PinnedHTTPSHandler(HTTPSHandler):
-    # Ohne Pin fuer den Host verhaelt sich der Handler exakt wie HTTPSHandler. Nur der
-    # SSL-Kontext wird durchgereicht — check_hostname kennt HTTPSConnection ab Python 3.12
-    # nicht mehr als Argument, und wir setzen es ohnehin im Kontext.
+    # Jede HTTPS-Verbindung laeuft ueber _PinnedHTTPSConnection, mit oder ohne Pin (dort sitzt der zweite
+    # Versuch der Zertifikatspruefung). Nur der SSL-Kontext wird durchgereicht — check_hostname kennt
+    # HTTPSConnection ab Python 3.12 nicht mehr als Argument, und wir setzen es ohnehin im Kontext.
     def https_open(self, req):
-        ip = _dohPin(req.host)
-        if not ip:
-            return super().https_open(req)
-        return self.do_open(partial(_PinnedHTTPSConnection, ip=ip), req, context=self._context)
+        return self.do_open(partial(_PinnedHTTPSConnection, ip=_dohPin(req.host)), req, context=self._context)
 
 
 def _vorStellen(dHeaders, sKey, aAnker):
@@ -357,35 +408,40 @@ def _vorStellen(dHeaders, sKey, aAnker):
             return
 
 
+def _hinterStellen(dHeaders, aKeys, sAnker):
+    """Die vorhandenen Zeilen aus aKeys in dieser Folge direkt hinter sAnker stellen (Sendefolge wie bei _vorStellen)."""
+    if sAnker not in dHeaders:
+        return
+    aWeg = [k for k in aKeys if k in dHeaders and k != sAnker]
+    aItems = [(k, v) for k, v in dHeaders.items() if k not in aWeg]
+    iPos = [k for k, _ in aItems].index(sAnker) + 1
+    aItems[iPos:iPos] = [(k, dHeaders[k]) for k in aWeg]
+    dHeaders.clear()
+    dHeaders.update(aItems)
+
+
 class RedirectFilter(HTTPRedirectHandler):
+    # 308 folgen wie 301, 302, 303 und 307: urllib kennt den Code erst ab Python 3.11, Kodi 21 bringt unter
+    # Windows und Xbox Python 3.8 mit (Kodi-Quelle 21.3, Paketliste fuer Windows) — dort endete eine 308 als
+    # „Seite nicht erreichbar".
+    http_error_308 = HTTPRedirectHandler.http_error_302
+
     def redirect_request(self, req, fp, code, msg, hdrs, newurl):
-        if cConfig().getSetting('bypassDNSlock', 'false') != 'true':
-            if 'notice.cuii' in newurl:
-                # Die verweigerte Weiterleitung kommt in request() als HTTPError 3xx an; der Merker haelt dort das
-                # zweite Fenster („Fehler beim Abrufen der URL … HTTP Error 302") zurueck — gemeldet wird hier
-                # (26.10.2026 lokal provoziert: bis dahin zwei Fenster je Klick bei ausgeschalteter DNS-Umgehung)
-                _cuiiRefused.flag = True
-                if not _windowsQuiet():
-                    _markErrorShown()
-                    xbmcgui.Dialog().ok(cConfig().getLocalizedString(30265), cConfig().getLocalizedString(30260) + '\n' + cConfig().getLocalizedString(30261))
-                return None
         if code in (307, 308) and req.get_method() == 'POST':
-            # 307/308 auf einen POST: derselbe POST samt Rumpf und Content-Type am neuen Ort (RFC 9110, so folgen Browser).
-            # urllib kennt den Fall nicht und reicht die Antwort als HTTPError 307 durch — bis zum 02.11.2026 endete der
-            # Abruf damit mit einer Fehlermeldung (lokal nachgestellt). 301/302/303 bleiben bei urllib:
-            # weiter als GET ohne Rumpf, wie im Browser. Die Schleifen-Grenze (max_redirections) sitzt im Aufrufer.
+            # 307/308 auf einen POST: derselbe POST samt Rumpf und Content-Type am neuen Ort (RFC 9110, wie Browser);
+            # urllib reicht den Fall sonst als HTTPError 307 durch. 301/302/303 bleiben bei urllib (GET ohne Rumpf).
+            # Die Schleifen-Grenze (max_redirections) sitzt im Aufrufer.
             newreq = Request(newurl.replace(' ', '%20'), data=req.data, headers=dict(req.headers),
                              origin_req_host=req.origin_req_host, unverifiable=True, method='POST')
         else:
-            newreq = HTTPRedirectHandler.redirect_request(self, req, fp, code, msg, hdrs, newurl)
-        if newreq is not None and browserProfiles.profileForUA(req.get_header('User-agent')):
-            # Firefox bildet Sec-Fetch-Site, Referer und Origin je Hop neu, urllib kopiert sie unveraendert
-            # (browserProfiles.redirectHop); fremde UAs (ohne Profil; bis zum 04.11.2026 die Vavoo-App) bleiben,
-            # wie urllib sie weiterreicht.
-            # Ein neuer Wert ersetzt die vorhandene Zeile an ihrer Stelle (add_header schreibt in dasselbe Dict).
-            # Bis zum 01.11.2026 loeschte der Filter sie vorher, die drei landeten so hinter Priority — Firefox 159
-            # laesst den Sec-Fetch-Block auf dem Hop zusammen (Mitschnitte Faelle 10, 13-20)
-            for key, value in browserProfiles.redirectHop(req.full_url, newreq.full_url, req.get_header('Referer'),
+            # 308 geht als 307 an die Stdlib: dieselbe Regel (GET und HEAD folgen), aber Python vor 3.11 weist
+            # den Code 308 an dieser Stelle ab
+            newreq = HTTPRedirectHandler.redirect_request(self, req, fp, 307 if code == 308 else code, msg, hdrs, newurl)
+        if newreq is not None and browserProfile.profileForUA(req.get_header('User-agent')):
+            # Firefox bildet Sec-Fetch-Site, Referer und Origin je Hop neu, urllib kopiert sie
+            # (browserProfile.redirectHop); fremde UAs ohne Profil bleiben. Ein neuer Wert ersetzt die Zeile an ihrer
+            # Stelle — Firefox laesst den Sec-Fetch-Block auf dem Hop zusammen (Firefox-Mitschnitte).
+            for key, value in browserProfile.redirectHop(req.full_url, newreq.full_url, req.get_header('Referer'),
                                                           req.get_header('Sec-fetch-site'), req.get_header('Origin'),
                                                           req.get_header('Sec-fetch-mode') == 'cors',
                                                           req.get_method() == 'POST',
@@ -394,10 +450,14 @@ class RedirectFilter(HTTPRedirectHandler):
                     newreq.remove_header(key.capitalize())
                 else:
                     newreq.add_header(key, value)
-            # Origin steht auf dem Hop VOR dem Referer (im ersten Abruf eines fetch() dahinter), ohne Referer vor
-            # Connection — auch wenn er erst hier dazukommt (Firefox 159 de, Faelle 13, 14, 16, 18, 20)
-            if 'Origin' in newreq.headers:
+            # Origin steht auf dem Hop eines fetch() VOR dem Referer (im ersten Abruf dahinter), ohne Referer vor
+            # Connection, auch auf dem 307-Hop eines POST. Hop einer Navigation: Referer, Origin (nur POST auf 307/308),
+            # Connection; im ersten Abruf steht Connection vor dem Referer (alles Firefox-Mitschnitte).
+            bCorsHop = req.get_header('Sec-fetch-mode') == 'cors'
+            if 'Origin' in newreq.headers and (bCorsHop or 'Referer' not in newreq.headers):
                 _vorStellen(newreq.headers, 'Origin', ('Referer', 'Connection'))
+            elif not bCorsHop:
+                _hinterStellen(newreq.headers, ('Origin', 'Connection'), 'Referer')
         return newreq
 
 
@@ -409,16 +469,15 @@ class _NoRedirect(HTTPRedirectHandler):
 
 class cRequestHandler:
     @staticmethod
-    def RandomUA():
-        # Einstieg fuer alle Aufrufer (Sites, trailer.py, updateManager): der User-Agent
-        # des Browser-Profils (seit dem 14.10.2026 genau eines, Firefox auf Windows). Profil,
-        # Kopfsaetze und Versionspflege stehen in browserProfiles.py.
-        return browserProfiles.randomUA()
+    def userAgent():
+        # Einstieg fuer alle, die den UA selbst brauchen (trailer.py, updateManager): der User-Agent des Browser-Profils
+        # (Firefox auf Windows). Profil, Kopfsaetze und Versionspflege stehen in browserProfile.py.
+        return browserProfile.userAgent()
 
-    def __init__(self, sUrl, caching=True, ignoreErrors=False, method='GET', data=None, compression=True, jspost=False, ssl_verify=False, cookies=True):
+    def __init__(self, sUrl, caching=True, ignoreErrors=False, method='GET', data=None, compression=True, jspost=False, ssl_verify=None, cookies=True):
         self._sUrl = self.__cleanupUrl(sUrl)
         self._sRealUrl = ''
-        self._USER_AGENT = self.RandomUA()
+        self._USER_AGENT = self.userAgent()
         self._aParameters = {}
         self._headerEntries = {}
         self._profilePath = translatePath(cConfig().getAddonInfo('profile'))
@@ -426,9 +485,12 @@ class cRequestHandler:
         self._cookiePath = ''
         self._Status = ''
         self._Protection = ''  # 'cf' / 'ddos', sobald ein Schutzsystem erkannt wurde
-        self._mode = browserProfiles.MODE_PAGE  # Seitenaufruf; requestJson() schaltet auf API
+        self._mode = browserProfile.MODE_PAGE  # Seitenaufruf; requestJson() schaltet auf API
         self._sResponseHeader = ''
-        self._ssl_verify = ssl_verify
+        # Zertifikatspruefung (Regeln bei _sslContexts): an, solange die Einstellung „SSL Zertifikate pruefen" sie
+        # nicht abschaltet. ssl_verify=True prueft IMMER, auch bei ausgeschalteter Einstellung — fuer Abrufe, die
+        # einen Schluessel tragen (2Captcha, TMDB). Abschalten laesst sich die Pruefung nur ueber die Einstellung.
+        self._ssl_verify = bool(ssl_verify) or cConfig().getSetting('sslVerify', 'true') != 'false'
         self.ignoreDiscard(False)
         self.ignoreExpired(False)
         self.caching = caching
@@ -437,15 +499,9 @@ class cRequestHandler:
         self.ignoreErrors = ignoreErrors
         self.compression = compression
         self.jspost = jspost
-        # cookies=False: sitzungslose Anfrage. Es wird kein Cookie mitgeschickt und
-        # keines gespeichert; der Opener kommt ohne Cookie-Verarbeitung. Gebaut fuer
-        # parallele Abrufe gegen DLE-Seiten:
-        # die binden die Sitzung an ein PHPSESSID-Cookie, und PHP sperrt die Sitzung
-        # je Anfrage — parallele Abrufe mit demselben Cookie werden serverseitig
-        # NACHEINANDER abgearbeitet (kkiste: vier Seiten 5,3 s mit, 2,1 s ohne Cookie;
-        # hdfilme 4,1 s gegen 1,6 s, gemessen 02.09.2026). Seit die Suche nur noch eine
-        # Ergebnisseite je Aufruf holt (21.10.2026), hat der Schalter keinen Aufrufer;
-        # er bleibt als Option fuer den naechsten parallelen Abruf.
+        # cookies=False: sitzungslose Anfrage, kein Cookie mitgeschickt oder gespeichert. Fuer parallele Abrufe gegen
+        # DLE-Seiten: die sperren die PHP-Sitzung je Anfrage, mit demselben Cookie laufen parallele Abrufe nacheinander.
+        # Derzeit ohne Aufrufer, bleibt als Option fuer den naechsten parallelen Abruf.
         self.cookies = cookies
         self.cacheTime = int(cConfig().getSetting('cacheTime', 1)) * 3600  # Stunden * 3600 = Sekunden
         self.requestTimeout = int(cConfig().getSetting('requestTimeout', 10))
@@ -466,7 +522,7 @@ class cRequestHandler:
         return self._Status
 
     def _errorWindow(self, sText):
-        # Fehlerfenster des Handlers (4xx/5xx, URLError, HTTPException, OSError): nicht bei stillen Abrufen
+        # Fehlerfenster des Handlers (4xx/5xx, URLError, ungueltige Anfrage): nicht bei stillen Abrufen
         # (ignoreErrors) und nicht im Hosterlink-Schritt (quietWindows, oben) — dann bleibt nur die Logzeile
         if self.ignoreErrors or _windowsQuiet():
             return
@@ -474,29 +530,17 @@ class cRequestHandler:
         xbmcgui.Dialog().ok('xStream', sText)
 
     def getProtection(self):
-        """'cf' bei einer Cloudflare-Sperre, 'ddos' bei DDoS-Guard, sonst ''.
-
-        Der Domain-Check braucht die Unterscheidung: im Status steht nur der
-        HTTP-Code, und der ist bei beiden Systemen 403.
+        """'cf' bei einer Cloudflare-Sperre, 'ddos' bei DDoS-Guard, sonst '' — der Domain-Check braucht die
+        Unterscheidung, der HTTP-Code ist bei beiden 403.
         """
         return self._Protection
 
     def requestJson(self):
-        """request() mit JSON-Auswertung — liefert None statt eine Exception zu werfen.
-
-        Sites, die eine JSON-Schnittstelle abfragen, duerfen `json.loads` NICHT
-        direkt auf `request()` anwenden: im Fehlerfall kommt von dort ein
-        Klartext aus REQUEST_ERRORS zurueck, und `json.loads` wirft darauf einen
-        JSONDecodeError. Der Nutzer sah deshalb einen Skriptfehler, obwohl der
-        Handler den Fehler bereits gemeldet hatte — bei jedem 4xx/5xx, jedem
-        Timeout und jeder Sperre. Mit None greifen stattdessen die vorhandenen
-        `if not jSearch`-Pruefungen der Site-Files, und der Nutzer bekommt die
-        gewohnte Meldung.
-
-        Kaputtes JSON einer erreichbaren Seite faellt gleich mit ab: es knallte
-        bisher an genau derselben Stelle.
+        """request() mit JSON-Auswertung — None statt einer Exception: im Fehlerfall liefert request() einen
+        Klartext aus REQUEST_ERRORS, json.loads wuerfe darauf (Skriptfehler nach der Meldung des Handlers).
+        Mit None greifen die `if not ...`-Pruefungen der Sites; kaputtes JSON faellt gleich mit ab.
         """
-        self._mode = browserProfiles.MODE_API  # fetch() der Seite auf ihre Schnittstelle
+        self._mode = browserProfile.MODE_API  # fetch() der Seite auf ihre Schnittstelle
         sContent = self.request()
         if not sContent or sContent in REQUEST_ERRORS:
             return None
@@ -528,17 +572,13 @@ class cRequestHandler:
         return self._sUrl + '?' + urlencode(self._aParameters)
 
     def __setDefaultHeader(self):
-        # Beim Anlegen steht nur der UA fest. Der restliche Kopfsatz entsteht erst beim
-        # Abruf (__buildHeaders), weil eine Site den UA bis dahin noch ueberschreiben
-        # kann (Sitzungs-UA bei kinoger und megakino) — und der Satz muss zu dem UA
-        # passen, der wirklich rausgeht.
+        # Beim Anlegen steht nur der UA fest; der Kopfsatz entsteht erst beim Abruf (__buildHeaders), weil ein Aufrufer
+        # den UA noch ueberschreiben kann (die App-Kennung bei Vavoo) — der Satz muss zum UA passen.
         self.addHeaderEntry('User-Agent', self._USER_AGENT)
 
     def __legacyHeaders(self, sUA):
-        # Der Kopfsatz von vor den Browser-Profilen, unveraendert: gilt fuer jeden UA,
-        # der zu keinem Profil gehoert (bis zum 04.11.2026 die Vavoo-App-UAs; seitdem
-        # setzt kein Modul mehr einen eigenen), damit sich dort nichts bewegt.
-        # Firefox-typische Zeilen, dazu Keep-Alive, das kein Browser sendet.
+        # Kopfsatz fuer jeden UA ohne Browser-Profil (die Vavoo-App-UAs), unveraendert, damit sich dort nichts
+        # bewegt: Firefox-typische Zeilen, dazu Keep-Alive, das kein Browser sendet.
         aHeaders = [('User-Agent', sUA),
                     ('Accept-Language', 'de,en-US;q=0.7,en;q=0.3'),
                     ('Accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8')]
@@ -548,25 +588,16 @@ class cRequestHandler:
         return aHeaders
 
     def __buildHeaders(self, bPost=False):
-        """Der Kopfsatz, der wirklich auf die Leitung geht — als geordnete Liste.
-
-        Grundlage ist das Browser-Profil zu dem UA, der JETZT gesetzt ist (Default
-        oder von der Site ueberschrieben). Den Modus bestimmt der Aufruf: requestJson(),
-        X-Requested-With, jspost oder ein JSON-Rumpf heissen "fetch() der Seite",
-        alles andere ist ein Seitenaufruf; Sec-Fetch-Site ergibt sich aus dem Referer,
-        bei einem POST (bPost, wie urllib ihn sendet) ohne Referer same-origin statt none,
-        und ein POST bekommt Origin.
-        Was die Site selbst gesetzt hat, gewinnt — unabhaengig von der Schreibweise
-        (burningseries setzt seine Namen klein), neue Zeilen kommen hinten dran. Ausnahme
-        Referer: der Wert der Site ist die Adresse der ausloesenden Seite, hinaus geht, was
-        das Profil daraus macht (an fremde Urspruenge nur der Ursprung, seit 01.11.2026).
+        """Der Kopfsatz, der wirklich auf die Leitung geht (geordnete Liste), aus dem Browser-Profil des
+        JETZT gesetzten UA. Modus: requestJson(), X-Requested-With, jspost oder JSON-Rumpf = fetch(), sonst
+        Seitenaufruf. Was die Site setzt, gewinnt — ausser Referer: hinaus geht, was das Profil daraus macht.
         """
         aSite = list(self._headerEntries.items())
         sUA = self._USER_AGENT
         sReferer = ''
         sMode = self._mode
         if self.jspost:
-            sMode = browserProfiles.MODE_API
+            sMode = browserProfile.MODE_API
         for key, value in aSite:
             sKey = key.lower()
             if sKey == 'user-agent':
@@ -574,8 +605,8 @@ class cRequestHandler:
             elif sKey == 'referer':
                 sReferer = value
             elif sKey == 'x-requested-with' or (sKey == 'content-type' and 'json' in value.lower()):
-                sMode = browserProfiles.MODE_API
-        aHeaders = browserProfiles.buildHeaders(sUA, self._sUrl, sReferer, sMode, self.compression, bPost)
+                sMode = browserProfile.MODE_API
+        aHeaders = browserProfile.buildHeaders(sUA, self._sUrl, sReferer, sMode, self.compression, bPost)
         bProfile = aHeaders is not None
         if aHeaders is None:
             aHeaders = self.__legacyHeaders(sUA)
@@ -612,8 +643,8 @@ class cRequestHandler:
             if sContent:
                 self._Status = '200'
                 return sContent
-        else:
-            logger.info('-> [requestHandler]: read html for %s' % self.getRequestUri())
+        # Jeder Abruf, der hinausgeht, steht im Log; ein Treffer aus dem Cache schreibt oben seine eigene Zeile.
+        logger.info('-> [requestHandler]: read html for %s' % self.getRequestUri())
 
         # DNS-Bypass global ueber Setting (kein per-Site-Flag mehr): jeder Host des Abrufs, auch hinter einer
         # Weiterleitung, wird bei der ersten Verbindung per DoH aufgeloest (_dohPin)
@@ -647,8 +678,7 @@ class cRequestHandler:
         try:
             oRequest = Request(self._sUrl, sParameters if sParameters and len(sParameters) > 0 else None)
         except ValueError as e:
-            # Adresse ohne Schema (unknown url type) u. ae.: Meldung wie bei einem Verbindungsfehler statt
-            # Skriptfehler (02.11.2026 nachgestellt)
+            # Adresse ohne Schema (unknown url type) u. ae.: Meldung wie bei einem Verbindungsfehler statt Skriptfehler
             self._errorWindow(str(e))
             logger.error(' -> [requestHandler]: ungueltige Adresse: ' + str(e))
             return ERR_URL
@@ -656,8 +686,8 @@ class cRequestHandler:
         for key, value in self.__buildHeaders(oRequest.get_method() == 'POST'):
             oRequest.add_header(key, value)
         
-        # Content-Type nur mit Rumpf: ohne Daten schickt urllib ein GET, das bis zum 01.11.2026 trotzdem einen bekam
-        # (method='POST' ohne data, jspost ohne Parameter — kein Aufrufer, aber ein GET mit Content-Type gibt es im Browser nicht)
+        # Content-Type nur mit Rumpf: ohne Daten schickt urllib ein GET, und ein GET mit Content-Type gibt es im Browser
+        # nicht (method='POST' ohne data, jspost ohne Parameter).
         if oRequest.data is not None:
             if self.method == 'POST' and 'Content-Type' not in self._headerEntries:
                 oRequest.add_header('Content-Type', 'application/x-www-form-urlencoded')
@@ -670,10 +700,8 @@ class cRequestHandler:
         try:
             with _doh_resolution(None, None, _doh_resolver):
                 oResponse = opener.open(oRequest)
-            # Auch das LESEN der Antwort gehoert in den Schutz: stockt der Body (Lese-Timeout)
-            # oder bricht die Verbindung mittendrin ab (IncompleteRead, Reset), greifen dieselben
-            # Zweige wie beim Verbindungsaufbau. Belegt 04.09.2026: 9 von ~9.200 Klicks
-            # endeten so als Skriptfehler, weil read() bis dahin hinter dem try stand.
+            # Auch das LESEN der Antwort gehoert in den Schutz: stockt der Body (Lese-Timeout) oder bricht die
+            # Verbindung mittendrin ab (IncompleteRead, Reset), greifen dieselben Zweige wie beim Verbindungsaufbau.
             self._sResponseHeader = oResponse.info()
             content_encoding = self._sResponseHeader.get('Content-Encoding', '').lower()
             sContent = _text(_entpacke(_rumpf(oResponse, self._iRumpfFrist), content_encoding, self._sUrl, bStreng=True),
@@ -682,35 +710,18 @@ class cRequestHandler:
             if e.code >= 400:
                 self._Status = str(e.code)
                 # Auch das Lesen der Fehlerseite kann stocken oder abbrechen — dann reicht der Status fuer die
-                # Meldung. Bis zum 02.11.2026 flog ein Lese-Timeout hier als Skriptfehler heraus, weil er im
-                # except-Zweig selbst entstand (nachgestellt: 503 mit stockendem Rumpf)
+                # Meldung (ein Lese-Timeout im except-Zweig flog sonst als Skriptfehler heraus).
                 try:
                     data = _rumpf(e.fp, self._iRumpfFrist)
                 except (OSError, HTTPException):
                     data = b''
-                # Auch eine Fehlerseite kommt gepackt, wenn der Server gzip/deflate nutzt — unser
-                # Accept-Encoding gilt fuer jede Antwort (kinoger-404 und Cloudflare-Challenges
-                # kamen gzip, gemessen 22.10.2026). Bis dahin liefen die Marker unten und die
-                # Logzeile auf den gepackten Bytes: eine gepackte DDoS-Guard-Seite hiess „nicht
-                # erreichbar", im Log stand Binaermuell. Entpackt wird wie im Erfolgszweig; eine
-                # kaputte Huelle bleibt roh, damit der Fehlerweg selbst nie wirft.
+                # Auch eine Fehlerseite kommt gepackt (unser Accept-Encoding gilt fuer jede Antwort): entpackt wie im
+                # Erfolgszweig, sonst liefen Marker und Logzeile auf gepackten Bytes. Eine kaputte Huelle bleibt roh,
+                # damit der Fehlerweg selbst nie wirft.
                 data = _entpacke(data, (e.headers.get('Content-Encoding') or '').lower(), self._sUrl)
-                # ERKENNUNG DER SCHUTZSYSTEME — Merkmale statt Namensraten.
-                # Frueher galt JEDER 4xx als Cloudflare-Sperre, sobald irgendwo in den
-                # Headern das Wort "cloudflare" stand. Bei einer Seite hinter Cloudflare
-                # steht es aber IMMER drin (server: cloudflare, dazu ein report-to auf
-                # a.nel.cloudflare.com) — auch in einer voellig harmlosen 404. Gemessen
-                # am 25.08.: 10 von 18 Seiten, jede tote Adresse wurde dem Nutzer als
-                # Sperre gemeldet. Merkmal ist deshalb `cf-mitigated`: den Header setzt
-                # Cloudflare nur, wenn es tatsaechlich eingegriffen hat (hdfilme:
-                # 403 + cf-mitigated: challenge; alle gemessenen 404 ohne). Ersatzmerkmal
-                # im Body ('just a moment' = Titel, 'cf_chl' = Kennung im Challenge-Skript
-                # der Cloudflare-Seite; 25.08.2026), nur bei 403/503.
-                # DDoS-Guard genauso: bis zum 09.10.2026 reichte der Header
-                # `server: ddos-guard` — den traegt aber jede Antwort einer Seite
-                # dahinter, auch eine normale 404 (tote Serie) oder ein 502, und die
-                # bekamen so faelschlich die Sperrmeldung. Merkmal ist die Pruefseite
-                # selbst (DDOS_GUARD_MARKERS), wie bei Cloudflare nur bei 403/503.
+                # ERKENNUNG DER SCHUTZSYSTEME ueber Merkmale, nur bei 403/503: "cloudflare" steht in JEDER Antwort
+                # einer Seite dahinter (auch einer harmlosen 404) — Merkmal ist `cf-mitigated` (nur beim Eingriff),
+                # ersatzweise der Body ('just a moment', 'cf_chl'); DDoS-Guard an der Pruefseite (DDOS_GUARD_MARKERS).
                 sBody = str(data).lower()
                 aHeaderNames = set(k.lower() for k in e.headers.keys())
                 isDdosGuard = e.code in (403, 503) and any(m in sBody for m in DDOS_GUARD_MARKERS)
@@ -718,11 +729,8 @@ class cRequestHandler:
                                 or (e.code in (403, 503) and ('just a moment' in sBody or 'cf_chl' in sBody)))
                 self._Protection = 'ddos' if isDdosGuard else ('cf' if isCloudflare else '')
                 if isDdosGuard:
-                    # Bewusst KEIN Umgehungsversuch mehr (raus seit dem 06.10.2026):
-                    # der alte Weg ueber check.ddos-guard.net scheiterte dort fast immer
-                    # an einem 403, und kam er doch durch, las er die Antwort nicht und
-                    # brach mit einem Skriptfehler ab. Am Geraet sperrt DDoS-Guard
-                    # nicht einmal ueber VPN. Die Erkennung oben bleibt: Meldung,
+                    # Bewusst KEIN Umgehungsversuch: der Weg ueber check.ddos-guard.net
+                    # scheiterte fast immer an einem 403. Die Erkennung oben bleibt: Meldung,
                     # Rueckgabe und der Status fuer den Domain-Check (getProtection).
                     if not self.ignoreErrors:
                         _markErrorShown()
@@ -737,12 +745,9 @@ class cRequestHandler:
                     return ERR_CLOUDFLARE
                 else:
                     self._errorWindow(cConfig().getLocalizedString(30259) + ' {0} {1}'.format(self._sUrl, str(e)))
-                    # Den Fehlertext des Servers mitschreiben: er steht ohnehin schon in
-                    # `data` und beantwortet oft direkt, WAS er beanstandet hat. Aus der
-                    # blossen Statuszahl war das nicht zu erkennen - am 31.08.2026 kam
-                    # von der Vavoo-API minutenlang ein 400, und erst der Body verriet
-                    # {"error":"Validation error"}. Gekuerzt und einzeilig, damit eine
-                    # HTML-Fehlerseite das Log nicht flutet.
+                    # Den Fehlertext des Servers mitschreiben: er steht schon in `data` und
+                    # sagt oft direkt, WAS er beanstandet (aus der Statuszahl nicht erkennbar).
+                    # Gekuerzt und einzeilig, damit eine HTML-Fehlerseite das Log nicht flutet.
                     sErrorBody = ''
                     try:
                         sErrorBody = ' '.join(data.decode('utf-8', 'replace').split())[:200]
@@ -752,73 +757,63 @@ class cRequestHandler:
                                  + ((' Body: ' + sErrorBody) if sErrorBody else ''))
                     return ERR_UNREACHABLE
             else:
-                # Ein 3xx landet nur hier, wenn RedirectFilter die Weiterleitung verweigert hat (CUII-Sperre, dort
-                # schon gemeldet) oder urllib eine Weiterleitungsschleife abbricht — ein Fenster nur im zweiten Fall
-                if getattr(_cuiiRefused, 'flag', False):
-                    _cuiiRefused.flag = False
-                else:
-                    self._errorWindow(cConfig().getLocalizedString(30259) + ' {0} {1}'.format(self._sUrl, str(e)))
+                # Ein 3xx landet nur hier, wenn urllib ihm nicht folgt (z. B. Weiterleitungsschleife, kein Ziel)
+                self._errorWindow(cConfig().getLocalizedString(30259) + ' {0} {1}'.format(self._sUrl, str(e)))
                 logger.error(' -> [requestHandler]: HTTPError ' + str(e) + ' Url: ' + self._sUrl)
                 return ERR_UNREACHABLE
         except (socket.timeout, TimeoutError):
-            # Der Server hat die Verbindung angenommen und dann nicht geantwortet.
-            # Seit Python 3.10 IST socket.timeout dasselbe wie TimeoutError und faellt
-            # damit durch URLError/HTTPException hindurch — vorher flog der Fall als
-            # unbehandelte Exception aus request() heraus und Kodi zeigte einen
-            # Skriptfehler. Status -1 (kein gueltiger HTTP-Code) heisst fuer den
-            # Domain-Check: langsam, aber nicht tot — die Domain bleibt stehen, die
-            # globale Suche ruht bis zur Nachpruefung des Service (pluginHandler).
-            self._Status = '-1'
-            if not self.ignoreErrors:
-                _markErrorShown()
-                # Als Einblendung statt als Fenster (so entschieden am 25.08.): ein
-                # Timeout trifft bei einer langsamen Seite gleich mehrere Abrufe
-                # hintereinander — ein Fenster je Abruf wuerde die Oberflaeche
-                # blockieren. Im Menue steht die Seite ausserdem als "Timeout", und die
-                # vollstaendige Adresse steht in der Logzeile darunter.
-                infoDialog('%s %s' % (cConfig().getLocalizedString(30872), urlparse(self._sUrl).hostname or self._sUrl),
-                           icon='ERROR', time=8000)
-            logger.error(' -> [requestHandler]: Timeout Url: ' + self._sUrl)
-            return ERR_TIMEOUT
+            # Der Server hat die Verbindung angenommen und dann nicht geantwortet. Seit Python 3.10
+            # IST socket.timeout dasselbe wie TimeoutError und faellt durch URLError/HTTPException
+            # hindurch — ohne diesen Zweig flog er als Skriptfehler aus request() heraus.
+            return self._timeout()
         except URLError as e:
-            # Die Verbindung kam gar nicht zustande. Ein Fall ist dabei eindeutig:
-            # sagt der DNS "Name unbekannt" (gaierror -2 / WSAHOST_NOT_FOUND 11001),
-            # existiert die Domain nicht mehr — das ist offline, nicht bloss gestoert.
-            # Eine voruebergehende Aufloesungsstoerung meldet dagegen gaierror -3
-            # (EAI_AGAIN), ein toter Server errno 111/104; die bleiben ohne Status und
-            # gelten als unklar.
-            # Der Domain-Check liest das aus (STATUS_OFFLINE_DNS bzw. keine Verbindung).
+            # Keine Verbindung: sagt der DNS "Name unbekannt" (gaierror -2 / WSAHOST_NOT_FOUND 11001), existiert die
+            # Domain nicht mehr (offline); eine voruebergehende Stoerung (gaierror -3 EAI_AGAIN) oder ein toter Server
+            # (errno 111/104) bleiben ohne Status und gelten als unklar. Der Domain-Check liest das aus.
             reason = getattr(e, 'reason', None)
+            if isinstance(reason, (socket.timeout, TimeoutError)):
+                # Die Frist lief schon im Verbindungsaufbau ab (die Gegenseite nimmt an und schweigt im TLS-Handshake),
+                # urllib verpackt das in einen URLError: dieselbe Lage wie der Lese-Timeout, also dieselbe Meldung.
+                return self._timeout()
+            if isinstance(reason, ssl.SSLCertVerificationError):
+                return self._zertAbgelehnt(reason)
+            if isinstance(reason, (ConnectionResetError, ConnectionAbortedError, ssl.SSLEOFError)):
+                # Abbruch schon im Verbindungsaufbau (Reset oder Schliessen im TLS-Handshake): dieselbe Lage wie der
+                # Abbruch beim Lesen, also dieselbe Einblendung statt eines Fensters mit dem Text der Bibliothek.
+                self._abgebrochen()
+                logger.error(' -> [requestHandler]: URLError ' + str(e.reason) + ' Url: ' + self._sUrl)
+                return ERR_URL
             if isinstance(reason, socket.gaierror) and reason.errno in (-2, 11001):
                 self._Status = '-5'
             self._errorWindow(str(e.reason))
             logger.error(' -> [requestHandler]: URLError ' + str(e.reason) + ' Url: ' + self._sUrl)
             return ERR_URL
         except HTTPException as e:
-            self._errorWindow(str(e))
+            # Die Gegenseite bricht die Antwort mittendrin ab oder schliesst, ohne zu antworten
+            self._abgebrochen()
             logger.error(' -> [requestHandler]: HTTPException ' + str(e) + ' Url: ' + self._sUrl)
             return ERR_TIMEOUT
         except OSError as e:
             # Verbindung waehrend des Lesens weg (Reset, EOF) — kein URLError, sonst ungefangen
-            self._errorWindow(str(e))
+            self._abgebrochen()
             logger.error(' -> [requestHandler]: OSError ' + str(e) + ' Url: ' + self._sUrl)
             return ERR_URL
         except ValueError as e:
             # Nicht-ASCII in Pfad oder Kopfzeile (UnicodeEncodeError beim Senden): Meldung statt Skriptfehler
-            # (02.11.2026 nachgestellt)
             self._errorWindow(str(e))
             logger.error(' -> [requestHandler]: ungueltige Anfrage ' + str(e) + ' Url: ' + self._sUrl)
             return ERR_URL
 
         if self.cookies:
             try:
-                cookieJar.save(ignore_discard=self.__bIgnoreDiscard, ignore_expires=self.__bIgnoreExpired)
+                with _cookieJarsLock:
+                    cookieJar.save(ignore_discard=self.__bIgnoreDiscard, ignore_expires=self.__bIgnoreExpired)
             except Exception as e:
                 logger.error(' -> [requestHandler]: Failed save cookie: %s' % e)
 
         self._sRealUrl = oResponse.geturl()
-        # Immer Text wie in allen anderen Zweigen (Cache-Treffer '200', Fehler '404', '-1') — bis zum 02.11.2026
-        # kam hier die Zahl aus getcode(), und Aufrufer mussten selbst umwandeln
+        # Immer Text wie in allen anderen Zweigen (Cache-Treffer '200', Fehler '404', '-1'), nicht die Zahl aus
+        # getcode() — Aufrufer muessen nicht selbst umwandeln
         self._Status = str(oResponse.getcode()) if self._sUrl == self._sRealUrl else '301'
 
         if self.__bRemoveNewLines:
@@ -834,14 +829,46 @@ class cRequestHandler:
 
         return sContent
 
+    def _timeout(self):
+        # Status -1 (kein gueltiger HTTP-Code) heisst fuer den Domain-Check: langsam, aber nicht tot — die
+        # Domain bleibt stehen, die globale Suche ruht bis zur Nachpruefung des Service (pluginHandler).
+        self._Status = '-1'
+        if not self.ignoreErrors:
+            _markErrorShown()
+            # Als Einblendung statt als Fenster: ein Timeout trifft bei einer langsamen Seite mehrere
+            # Abrufe hintereinander, ein Fenster je Abruf blockierte die Oberflaeche. Im Menue steht die
+            # Seite als "Timeout", die vollstaendige Adresse in der Logzeile darunter.
+            infoDialog('%s %s' % (cConfig().getLocalizedString(30872), urlparse(self._sUrl).hostname or self._sUrl),
+                       icon='ERROR', time=8000)
+        logger.error(' -> [requestHandler]: Timeout Url: ' + self._sUrl)
+        return ERR_TIMEOUT
+
+    def _abgebrochen(self):
+        # Die Gegenseite hat die Verbindung abgebrochen, im Aufbau oder waehrend der Antwort: eine Einblendung wie beim
+        # Timeout, kein Fenster mit dem Text der Bibliothek; wo kein Fenster kaeme (stiller Abruf, Hosterlink-Schritt),
+        # auch keine Einblendung. Der Status bleibt; Grund und vollstaendige Adresse stehen in der Logzeile des Fehlerzweigs.
+        if not self.ignoreErrors and not _windowsQuiet():
+            _markErrorShown()
+            infoDialog('%s %s' % (cConfig().getLocalizedString(30877), urlparse(self._sUrl).hostname or self._sUrl),
+                       icon='ERROR', time=8000)
+
+    def _zertAbgelehnt(self, reason):
+        # Das Zertifikat der Gegenseite wurde abgelehnt (Regeln bei _sslContexts): eine Einblendung wie beim Timeout,
+        # kein Fenster mit dem Text der TLS-Bibliothek. Im Menue steht „SSL Zertifikatsfehler" (Status -6,
+        # pluginHandler.STATUS_CERT); Grund und vollstaendige Adresse stehen in der Logzeile.
+        self._Status = '-6'
+        if not self.ignoreErrors:
+            _markErrorShown()
+            sHost = getattr(reason, 'xsHost', None) or urlparse(self._sUrl).hostname or self._sUrl
+            infoDialog('%s %s' % (cConfig().getLocalizedString(30922), sHost), icon='ERROR', time=8000)
+        logger.error(' -> [requestHandler]: Zertifikat abgelehnt (%s) Url: %s'
+                     % (getattr(reason, 'verify_message', None) or reason, self._sUrl))
+        return ERR_URL
+
     def getRedirectUrl(self):
-        # Loest EINEN Redirect-Hop auf und liefert NUR das Location-Ziel zurueck,
-        # ohne die Zielseite selbst zu laden. Noetig fuer Hoster, deren Embed-Seite
-        # hinter Cloudflare liegt (z.B. DoodStream): ein GET auf die Seite
-        # loest den CF-Block aus. Das Redirect-Ziel liefert die Quell-Seite (URL_MAIN)
-        # selbst aus, die Embed-Seite wird hier gar nicht kontaktiert; ResolveURL holt die
-        # Seite spaeter mit eigener Logik. Nutzt bewusst dieselbe DoH/Cookie/UA-Basis
-        # wie request(), mit eigenem Opener, der Weiterleitungen nicht folgt.
+        # Loest EINEN Redirect-Hop auf und liefert NUR das Location-Ziel, ohne die Zielseite zu laden: fuer Hoster,
+        # deren Embed-Seite hinter Cloudflare liegt (z.B. DoodStream) — ResolveURL holt die Seite spaeter selbst.
+        # Dieselbe DoH/Cookie/UA-Basis wie request(), mit eigenem Opener, der Weiterleitungen nicht folgt.
         _doh_resolver = self.__dohHost if self.bypassDNSlock else None
 
         cookieJar = _cookieJar(self._cookiePath, self.__bIgnoreDiscard, self.__bIgnoreExpired)
@@ -879,8 +906,7 @@ class cRequestHandler:
             else:
                 logger.error(' -> [requestHandler]: getRedirectUrl HTTPError %s Url: %s' % (str(e), self._sUrl))
         except (URLError, HTTPException, OSError, ValueError) as e:
-            # OSError: Lese-Timeout oder Reset vor der Antwort — bis zum 02.11.2026 flogen beide als Skriptfehler
-            # heraus (nachgestellt); ValueError: ungueltige Adresse
+            # OSError: Lese-Timeout oder Reset vor der Antwort (sonst Skriptfehler); ValueError: ungueltige Adresse
             logger.error(' -> [requestHandler]: getRedirectUrl Fehler %s Url: %s' % (str(e), self._sUrl))
 
         if sLocation:
@@ -890,19 +916,14 @@ class cRequestHandler:
     def __setCookiePath(self):
         cookieFile = os.path.join(self._profilePath, 'cookies')
         if not os.path.exists(cookieFile):
-            # exist_ok: der Domain-Check legt je Site einen Thread an, und auf einem
-            # frischen Profil sehen mehrere Threads gleichzeitig "Ordner fehlt" — der
-            # zweite flog hier mit FileExistsError raus, seine Site stand danach bis
-            # zum Kodi-Neustart auf "Unbekannter Fehler" ohne globale Suche (06.10.2026,
-            # 16 von 30 Laeufen). Die Pruefung davor bleibt, damit ein
-            # kaputtes Profil (Datei statt Ordner) sich verhaelt wie bisher.
+            # exist_ok: der Domain-Check legt je Site einen Thread an, auf einem frischen Profil sehen mehrere
+            # gleichzeitig "Ordner fehlt" (sonst FileExistsError, die Site stuende auf "Unbekannter Fehler"). Die
+            # Pruefung davor bleibt, damit ein kaputtes Profil (Datei statt Ordner) unveraendert behandelt wird.
             os.makedirs(cookieFile, exist_ok=True)
         if 'dummy' not in self._sUrl:
-            # Der Dateiname kommt aus der Adresse der Gegenseite — nur Buchstaben, Ziffern,
-            # Bindestrich und Unterstrich bleiben, alles andere wird '_' (Regel: Fremddaten
-            # nie ungefiltert in Dateipfade). Fuer normale Hosts ist das derselbe Name wie
-            # bisher (nur '.' -> '_'); ein Host mit Port (Live-TV-Edges IP:8008) hiess bis
-            # zum 22.10.2026 „…:8008.txt" — unter Windows ein Datenstrom, auf FAT unzulaessig.
+            # Der Dateiname kommt aus der Adresse der Gegenseite: nur Buchstaben, Ziffern, Bindestrich und Unterstrich
+            # bleiben, alles andere wird '_' (Fremddaten nie ungefiltert in Dateipfade) — ein Host mit Port (IP:8008)
+            # waere unter Windows ein Datenstrom, auf FAT unzulaessig.
             sNetloc = ''.join(c if (c.isascii() and c.isalnum()) or c in '-_' else '_' for c in urlparse(self._sUrl).netloc)
             cookieFile = os.path.join(cookieFile, sNetloc + '.txt')
             if not os.path.exists(cookieFile):
@@ -915,7 +936,8 @@ class cRequestHandler:
         try:
             cookieJar = _cookieJar(self._cookiePath, self.__bIgnoreDiscard, self.__bIgnoreExpired)
             cookieJar.set_cookie(oCookie)
-            cookieJar.save(ignore_discard=self.__bIgnoreDiscard, ignore_expires=self.__bIgnoreExpired)
+            with _cookieJarsLock:
+                cookieJar.save(ignore_discard=self.__bIgnoreDiscard, ignore_expires=self.__bIgnoreExpired)
         except Exception as e:
             logger.error(e)
 
@@ -935,10 +957,8 @@ class cRequestHandler:
     def __doh_request(self, url, doh_server="https://cloudflare-dns.com/dns-query"):
         parsed_url = urlparse(url)
         hostname = parsed_url.hostname
-        # Eine IP-Adresse als Host (Live-TV-Edges auf Port 8008) hat nichts aufzuloesen:
-        # die DoH-Abfrage dafuer kam als NXDOMAIN zurueck — je Senderstart eine Logzeile
-        # „Invalid DNS response" und 0,1 bis 0,6 s Wartezeit (gemessen 22.10.2026). Ohne
-        # Pin verbindet die Stdlib direkt zur IP, genau wie bei abgeschaltetem Bypass.
+        # Eine IP-Adresse als Host (Live-TV-Edges auf Port 8008) hat nichts aufzuloesen (die DoH-Abfrage kaeme
+        # als NXDOMAIN zurueck, mit Logzeile und Wartezeit): ohne Pin verbindet die Stdlib direkt zur IP.
         try:
             ipaddress.ip_address(hostname)
             return None
@@ -978,9 +998,8 @@ class cRequestHandler:
         cacheFile = os.path.join(self._cachePath, h)
         fileAge = self.getFileAge(cacheFile)
         if 0 < fileAge < self.cacheTime:
-            # Vorbelegen: schlaegt das Lesen fehl, war `content` frueher gar
-            # nicht zugewiesen — die Pruefung darunter warf dann einen
-            # UnboundLocalError und der ganze Seitenaufruf brach ab.
+            # Vorbelegen: schlaegt das Lesen fehl, waere `content` sonst nicht zugewiesen und die
+            # Pruefung darunter wuerfe einen UnboundLocalError.
             content = None
             try:
                 with open(cacheFile, 'rb') as f:
@@ -1000,8 +1019,7 @@ class cRequestHandler:
 
     def __writePersistentCache(self, url, content):
         # Erst in eine eigene Datei, dann umbenennen: ein gleichzeitiger Leser (zweiter Aufruf, Widget, Thread)
-        # sieht nie eine halbe Seite. Bis zum 02.11.2026 schrieb der Handler direkt in die Cache-Datei — nachgestellt
-        # lasen drei Leser neben einem Schreiber 1.112 von 59.980 Mal eine halbe Seite.
+        # sieht nie eine halbe Seite.
         sTmp = ''
         try:
             h = hashlib.md5(url.encode('utf8')).hexdigest()
@@ -1019,7 +1037,7 @@ class cRequestHandler:
                     pass
 
     def __writeVolatileCache(self, url, content):
-        self._memCache.set(hashlib.md5(url.encode('utf8')).hexdigest(), content)
+        self._memCache.set(hashlib.md5(url.encode('utf8')).hexdigest(), content, self.cacheTime)
 
     def __readVolatileCache(self, url, cache_time):
         entry = self._memCache.get(hashlib.md5(url.encode('utf8')).hexdigest(), cache_time)
@@ -1035,14 +1053,8 @@ class cRequestHandler:
             return 0
 
     def dropCacheEntry(self):
-        """Den Cache-Eintrag DIESER Adresse verwerfen (RAM-Cache und Datei).
-
-        Fuer Antworten, die mit Status 200 kommen und trotzdem nicht der Inhalt
-        sind — die Pruefseite eines vorgeschalteten WAF etwa. request() hat sie
-        beim Eintreffen wie jede 200er-Antwort gecacht; bliebe sie liegen, bekaeme
-        jeder weitere Aufruf die alte Pruefseite mit ihrer laengst verbrauchten
-        Aufgabe aus dem Cache statt einer frischen vom Server. Der Aufrufer
-        erkennt die Seite am Inhalt und ruft danach diese Methode.
+        """Den Cache-Eintrag DIESER Adresse verwerfen (RAM-Cache und Datei): fuer Antworten mit Status 200, die
+        trotzdem nicht der Inhalt sind (Pruefseite eines WAF) — sonst kaeme die verbrauchte Aufgabe aus dem Cache.
         Nicht verwechseln mit clearCache(): das leert den GANZEN Cache.
         """
         sKey = hashlib.md5(self.getRequestUri().encode('utf8')).hexdigest()
@@ -1050,23 +1062,20 @@ class cRequestHandler:
             # cCache kennt kein Loeschen; ein leerer Wert zaehlt beim Lesen als
             # Fehltreffer (request() prueft `if sContent`) und wird vom naechsten
             # Abruf ueberschrieben.
-            self._memCache.set(sKey, '')
+            self._memCache.set(sKey, '', self.cacheTime)
         try:
             os.remove(os.path.join(self._cachePath, sKey))
         except OSError:
             pass
 
-    def clearCache(self, silent=False):
+    def clearCache(self):
+        # Laeuft beim Kodi-Start aus dem Dienst (service.delHtmlCache), ohne Meldung.
         if self.isMemoryCacheActive:
             self._memCache.clear()
 
-        # Persistenten Cache aufraeumen: NUR abgelaufene Dateien loeschen.
-        # Der Lesepfad prueft ohnehin `0 < fileAge < cacheTime`, abgelaufene Eintraege
-        # werden also nie benutzt — der Wisch dient allein dem Plattenplatz. Frische
-        # Dateien zu behalten spart nach dem Aufraeumen den kompletten Kaltstart:
-        # sonst muss jeder erste Aufruf des Tages ins Netz. Grenze = die Einstellung
-        # „HTML Cache in Stunden" (seit dem 05.11.2026 setzt keine Seite mehr eigene
-        # Stunden). Aelteres kann nie mehr ein Treffer sein.
+        # Persistenten Cache aufraeumen: NUR abgelaufene Dateien loeschen (der Lesepfad nutzt sie ohnehin nie),
+        # frische Dateien zu behalten erspart nach dem Aufraeumen den Kaltstart. Grenze ist die Einstellung
+        # „HTML Cache in Stunden".
         maxAge = int(cConfig().getSetting('cacheTime', 1)) * 3600
         cutoff = time.time() - maxAge
         removed = 0
@@ -1081,5 +1090,3 @@ class cRequestHandler:
         except OSError as e:
             logger.error(' -> [requestHandler]: clearCache failed: %s' % e)
         logger.info(' -> [requestHandler]: cache cleanup, %d abgelaufene Dateien entfernt' % removed)
-        if not silent and removed:
-            infoDialog(cConfig().getLocalizedString(30405), icon='INFO')

@@ -45,9 +45,6 @@ Site-Plugin-Mechanismus, die GUI-Architektur, die Hoster-Resolver-Integration
 Für viele Patterns, Architektur-Ideen und konkrete Lösungen die in diesen
 Fork eingeflossen sind.
 
-**michaz**
-Für Pflege über die Zeit.
-
 **CarstenG2**
 Danke für das Trailer-File und diverse Fixes.
 

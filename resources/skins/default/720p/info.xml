@@ -169,9 +169,8 @@
 					<font>font20</font>
 					<align>justify</align>
 					<textcolor>white</textcolor>
-					<pagecontrol>61</pagecontrol>
 					<label>$INFO[Window.Property(Plot)]</label>
-					<autoscroll time="3000" delay="4000" repeat="5000">!Control.HasFocus(61)</autoscroll>
+					<autoscroll time="3000" delay="4000" repeat="5000"/>
 				</control>
 			</control>
 			<control type="group">
@@ -204,12 +203,11 @@
 					<font>font12</font>
 					<align>justify</align>
 					<textcolor>white</textcolor>
-					<pagecontrol>61</pagecontrol>
 					<label>$INFO[Window.Property(Plot)]</label>
-					<autoscroll time="3000" delay="4000" repeat="5000">!Control.HasFocus(61)</autoscroll>
+					<autoscroll time="3000" delay="4000" repeat="5000"/>
 				</control>
-				<!-- Bis zu 10 Zeilen zu 29 = 290 ab y 332: Ende 622, die Knoepfe beginnen bei 630. Mit 32 lag die zehnte Zeile
-				     (Premiere) auf den Knoepfen, und die Liste durfte bis 732 zeichnen (Screenshot vom 31.10.2026). -->
+				<!-- Bis zu 10 Zeilen zu 29 = 290 ab y 332: Ende 622, die Knoepfe beginnen bei 630 (mit 32 laege die zehnte Zeile
+				     auf den Knoepfen). -->
 				<control type="list">
 					<left>0</left>
 					<top>280</top>
@@ -218,7 +216,6 @@
 					<onleft>49</onleft>
 					<onright>49</onright>
 					<onup>9000</onup>
-					<ondown>61</ondown>
 					<pagecontrol>-</pagecontrol>
 					<orientation>vertical</orientation>
 					<itemlayout width="1200" height="29">
@@ -365,9 +362,8 @@
 					<font>font12</font>
 					<align>justify</align>
 					<textcolor>white</textcolor>
-					<pagecontrol>61</pagecontrol>
 					<label>$INFO[Window.Property(Person_biography)]</label>
-					<autoscroll time="3000" delay="4000" repeat="5000">!Control.HasFocus(61)</autoscroll>
+					<autoscroll time="3000" delay="4000" repeat="5000"/>
 				</control>
 				<control type="label" id="1">
 					<left>0</left>
@@ -380,13 +376,16 @@
 					<aligny>center</aligny>
 					<textcolor>white</textcolor>
 				</control>
-				<control type="wraplist" id="5215">
+				<!-- Die fuenf Reihen (Titel einer Person, Besetzung, Stab, Aehnliche, Empfohlen) sind einfache Listen: eine
+				     umlaufende Liste fuellt Kodi mit Kopien auf, sobald sie weniger Eintraege hat als auf die Seite passen.
+				     Links und rechts fuehren in die Reihe selbst, am Ende geht die Auswahl am Anfang weiter. -->
+				<control type="list" id="5215">
 					<left>-17</left>
 					<top>346</top>
 					<width>820</width>
 					<height>700</height>
-					<onleft>5200</onleft>
-					<onright>5200</onright>
+					<onleft>5215</onleft>
+					<onright>5215</onright>
 					<onup>50</onup>
 					<ondown>9000</ondown>
 					<align>left</align>
@@ -500,7 +499,7 @@
 					<aligny>center</aligny>
 					<textcolor>white</textcolor>
 				</control>
-				<control type="Wraplist" id="50">
+				<control type="list" id="50">
 					<left>465</left>
 					<top>145</top>
 					<width>820</width>
@@ -593,7 +592,7 @@
 						</control>
 					</focusedlayout>
 				</control>
-				<control type="wraplist" id="5200">
+				<control type="list" id="5200">
 					<left>465</left>
 					<top>398</top>
 					<width>820</width>
@@ -712,7 +711,7 @@
 					<aligny>center</aligny>
 					<textcolor>white</textcolor>
 				</control>
-				<control type="wraplist" id="5205">
+				<control type="list" id="5205">
 					<left>465</left>
 					<top>145</top>
 					<width>820</width>
@@ -804,7 +803,7 @@
 						</control>
 					</focusedlayout>
 				</control>
-				<control type="wraplist" id="5210">
+				<control type="list" id="5210">
 					<left>465</left>
 					<top>398</top>
 					<width>820</width>
@@ -897,11 +896,9 @@
 					</focusedlayout>
 				</control>
 			</control>
-			<!-- Knoepfe: Fokus deckend Himmelblau 56B4E9 mit dunkler Schrift 0B1B26, sonst dunkel 1C232B (focus.png = 60 %) mit
-			     weisser Schrift. 56B4E9 aus der Okabe-Ito-Palette (Okabe und Ito 2008, bei Farbfehlsicht unterscheidbar); Kontrast
-			     nach WCAG gerechnet 01.11.2026: Schrift im Fokus 7,6:1, sonst 18:1, Fokus gegen sonst 7,8:1. Bis dahin lightblue
-			     60 % gegen weiss 49 %: beide gleich hell (1,0:1), der Fokus nur am Farbton erkennbar, Schrift 4,0:1. Die uebrigen
-			     Fokusrahmen (Schliessen, Poster) behalten Window.Property(color) — hell auf dunkel, gut sichtbar. -->
+			<!-- Knoepfe: Fokus deckend Himmelblau 56B4E9 (Okabe-Ito-Palette, bei Farbfehlsicht unterscheidbar) mit dunkler
+			     Schrift 0B1B26, sonst dunkel 1C232B (focus.png = 60 %) mit weisser Schrift; Kontrast nach WCAG je ueber 7:1
+			     (Schrift, Fokus gegen sonst). Die uebrigen Fokusrahmen (Schliessen, Poster) behalten Window.Property(color). -->
 			<control type="grouplist" id="9000">
 				<left>520</left>
 				<top>630</top>
@@ -916,7 +913,6 @@
 				<onup condition="String.IsEqual(Window.Property(xstream_menu),Simil)">5210</onup>
 				<onup condition="String.IsEqual(Window.Property(xstream_menu),Person)">5215</onup>
 				<onup condition="String.IsEqual(Window.Property(xstream_menu),Info)">30</onup>
-				<visible allowhiddenfocus="true">!Control.IsVisible(35)</visible>
 				<control type="button" id="5">
 					<textoffsetx>20</textoffsetx>
 					<align>center</align>

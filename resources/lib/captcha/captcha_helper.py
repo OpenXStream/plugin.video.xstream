@@ -1,13 +1,11 @@
 # -*- coding: utf-8 -*-
 # Python 3
 #
-#05.07.2025 Heptamer
+#Heptamer
 #
-# Captcha Helper — der Klebstoff: Schluessel und Bereitschaft (captcha_key, captcha_ready),
-# solve_* fuer den Dienst samt Meldung beim Scheitern und die Sitekey-Extraktoren. Die
-# Gate-Muster fuer Hoster stehen in captcha_schemas.py, die lokalen Loeser (Altcha, HostAdmin)
-# im Paket local/, die Dienst-Anbindung in captcha_solver.py. Site-eigene Gates bleiben im
-# Site-File.
+# Captcha Helper: Schluessel und Bereitschaft (captcha_key, captcha_ready), solve_* samt Meldung beim Scheitern und
+# die Sitekey-Extraktoren. Gate-Muster fuer Hoster in captcha_schemas.py, lokale Loeser (Altcha, HostAdmin) in
+# local/, die Dienst-Anbindung in captcha_solver.py; Site-eigene Gates bleiben im Site-File.
 
 from resources.lib.logger import logger
 from resources.lib.config import cConfig
@@ -15,39 +13,23 @@ from resources.lib.tools import infoDialog, keyRejected
 from resources.lib.handler.requestHandler import _markErrorShown
 from resources.lib.captcha.captcha_solver import CaptchaSolver, CaptchaKeyError, KEY_ERRORS
 
-# Hat 2Captcha den Schluessel in DIESEM Aufruf schon abgelehnt (captcha_solver.KEY_ERRORS)? Dann fragt
-# kein weiterer Hoster desselben Klicks den Dienst — wie beim eigenen TMDB-Schluessel, der fuer den Rest
-# des Aufrufs ausfaellt (tmdb/api.py _ownKeyRejected; so entschieden am 01.11.2026). Im Auto-Modus fragte sonst jeder
-# BurningSeries-Hoster neu an, mit eigenem „Captcha wird geloest", und viele Anfragen mit falschem
-# Schluessel fuehren zu IP_BANNED. Jeder Aufruf ist ein frischer Interpreter: der naechste Klick fragt
-# wieder, eine Pause ueber Klicks hinweg gibt es nicht (so entschieden: „Pause brauchen wir nicht").
+# Hat 2Captcha den Schluessel in DIESEM Aufruf schon abgelehnt, fragt kein weiterer Hoster desselben Klicks den Dienst
+# (wie tmdb/api.py _ownKeyRejected): sonst fragte im Auto-Modus jeder BurningSeries-Hoster neu an, und viele Anfragen
+# mit falschem Schluessel fuehren zu IP_BANNED. Der naechste Klick (frischer Interpreter) fragt wieder.
 _bKeyRejected = False
 
 
 def captcha_key():
-    """Der hinterlegte 2Captcha-Schluessel ohne Leerzeichen am Rand, wie der eigene TMDB-Schluessel
-    (tmdb/api.py). 2Captcha schneidet sie selbst ab (gemessen 01.11.2026: 32 Zeichen plus
-    Leerzeichen ergibt ERROR_KEY_DOES_NOT_EXIST, 33 Zeichen ohne ERROR_WRONG_USER_KEY); hier
-    zaehlt ein Schluessel aus lauter Leerzeichen damit als keiner — BurningSeries schaltet sich
-    ab, und es geht keine Anfrage raus."""
+    """Der hinterlegte 2Captcha-Schluessel ohne Leerzeichen am Rand, wie der eigene TMDB-Schluessel (tmdb/api.py): ein
+    Schluessel aus lauter Leerzeichen zaehlt so als keiner, BurningSeries schaltet sich ab und keine Anfrage geht raus.
+    """
     return (cConfig().getSetting('2captcha.pass') or '').strip()
 
 
 def captcha_ready():
-    """
-    Prueft, ob ueberhaupt geloest werden darf.
-
-    Zwei Bedingungen, beide vom Nutzer gesteuert: der Schalter im Captcha-Reiter
-    und ein hinterlegter Schluessel. Faellt eine weg, wird gar keine Seite geladen
-    und kein Dialog gezeigt — der Aufrufer bricht still ab und zeigt seine
-    gewohnte Meldung. Der Grund steht im Log, damit beide Faelle unterscheidbar
-    bleiben. Dazu kommt: hat 2Captcha den Schluessel in diesem Aufruf schon
-    abgelehnt (_bKeyRejected), ist fuer den Rest des Klicks Schluss — die
-    Meldung mit dem Grund kam schon.
-
-    Returns:
-        bool: True, wenn der Schalter an ist, ein Schluessel hinterlegt ist und 2Captcha
-        ihn in diesem Aufruf nicht abgelehnt hat
+    """Prueft, ob ueberhaupt geloest werden darf: Schalter im Captcha-Reiter an, Schluessel hinterlegt und in diesem
+    Aufruf nicht schon abgelehnt (_bKeyRejected). Sonst bricht der Aufrufer still ab und zeigt seine gewohnte
+    Meldung, ohne Seite und Dialog; der Grund steht im Log.
     """
     if cConfig().getSetting('captcha.enabled', 'true') != 'true':
         logger.info('Captcha: Dienst ist in den Einstellungen abgeschaltet')
@@ -62,16 +44,9 @@ def captcha_ready():
 
 
 def _solved(fSolve, sName):
-    """Loesung holen und ein Scheitern einmal melden, fuer alle Aufrufer gleich.
-
-    Lehnt 2Captcha Schluessel oder Konto ab (captcha_solver.KEY_ERRORS), nennt die Einblendung
-    den Grund — dieselbe wie beim TMDB-Schluessel (tools.keyRejected) — und fuer den Rest des
-    Aufrufs fragt niemand mehr an (_bKeyRejected, captcha_ready). Jedes andere Scheitern
-    meldet „Captcha nicht geloest" (30826); bis zum 01.11.2026 zeigte das jeder Aufrufer
-    selbst, und beide Meldungen hintereinander waeren zwei Einblendungen fuer einen Fehlschlag.
-    Danach gilt der Fehler als gemeldet (Merker des requestHandlers): die allgemeine
-    Hoster-Meldung 30134/30135 desselben Klicks entfaellt (cGui.showError) — bis zum
-    01.11.2026 kam sie nach 30826 noch dazu.
+    """Loesung holen und ein Scheitern einmal melden, fuer alle Aufrufer gleich: abgelehnter Schluessel oder Konto mit
+    Grund (tools.keyRejected, danach fragt in diesem Aufruf niemand mehr an), sonst „Captcha nicht geloest" (30826).
+    Danach gilt der Fehler als gemeldet, die Hoster-Meldung 30134/30135 desselben Klicks entfaellt (cGui.showError).
     """
     global _bKeyRejected
     try:
@@ -92,25 +67,15 @@ def _solved(fSolve, sName):
 
 
 def solve_recaptcha(site_key, page_url, provider=None):
-    """
-    Hilfsfunktion zum Lösen von reCAPTCHAs
-
-    Args:
-        site_key (str): Der Google reCAPTCHA Site-Key
-        page_url (str): Die URL der Seite mit dem Captcha
-        provider (str): Optional, überschreibt den konfigurierten Provider
-
-
-    Returns:
-        str: Der Captcha-Lösungstoken
+    """Hilfsfunktion zum Lösen von reCAPTCHAs (site_key der Seite page_url) -> Lösungstoken; provider ist optional
+    (nur '2captcha').
     """
     if not captcha_ready():
         return None
 
-    # captcha.provider ist seit dem 9kw-Ausbau kein Setting mehr; der Vorgabewert
-    # greift, die Dienst-Weiche steht in captcha_solver.py
+    # Der Dienst steht fest (keine Einstellung dafuer), die Dienst-Weiche steht in captcha_solver.py.
     if provider is None:
-        provider = cConfig().getSetting('captcha.provider', '2captcha')
+        provider = '2captcha'
 
     if provider != '2captcha':
         logger.error(f"Unbekannter Captcha-Provider '{provider}'")
@@ -125,24 +90,15 @@ def solve_recaptcha(site_key, page_url, provider=None):
 
 
 def solve_turnstile(site_key, page_url, provider=None):
-    """
-    Hilfsfunktion zum Lösen von Cloudflare Turnstile
-
-    Args:
-        site_key (str): Der Turnstile Site-Key
-        page_url (str): Die URL der Seite mit dem Captcha
-        provider (str): Optional, überschreibt den konfigurierten Provider
-
-    Returns:
-        str: Der Captcha-Lösungstoken
+    """Hilfsfunktion zum Lösen von Cloudflare Turnstile (site_key der Seite page_url) -> Lösungstoken; provider ist
+    optional (nur '2captcha').
     """
     if not captcha_ready():
         return None
 
-    # Aktuell gibt es nur einen Dienst; captcha.provider ist seit dem 9kw-Ausbau
-    # kein Setting mehr, der Vorgabewert greift
+    # Aktuell gibt es nur einen Dienst, er steht fest (siehe solve_recaptcha)
     if provider is None:
-        provider = cConfig().getSetting('captcha.provider', '2captcha')
+        provider = '2captcha'
 
     if provider != '2captcha':
         logger.error(f"Captcha-Provider '{provider}' unterstützt kein Turnstile")
@@ -157,15 +113,7 @@ def solve_turnstile(site_key, page_url, provider=None):
 
 
 def extract_turnstile_sitekey(html_content):
-    """
-    Extrahiert den Turnstile Site-Key aus dem HTML-Inhalt.
-
-    Args:
-        html_content (str): Der HTML-Inhalt der Webseite
-
-    Returns:
-        str: Der extrahierte Site-Key oder None
-    """
+    """Extrahiert den Turnstile Site-Key aus dem HTML-Inhalt der Webseite, sonst None."""
     from resources.lib.tools import cParser
 
     # Im Kompatibilitätsmodus trägt das Widget die reCAPTCHA-Klasse, deshalb
@@ -175,15 +123,7 @@ def extract_turnstile_sitekey(html_content):
 
 
 def extract_recaptcha_sitekey(html_content):
-    """
-    Extrahiert den reCAPTCHA Site-Key aus dem HTML-Inhalt.
-
-    Args:
-        html_content (str): Der HTML-Inhalt der Webseite
-
-    Returns:
-        str: Der extrahierte Site-Key oder None
-    """
+    """Extrahiert den reCAPTCHA Site-Key aus dem HTML-Inhalt der Webseite, sonst None."""
     from resources.lib.tools import cParser
 
     patterns = [

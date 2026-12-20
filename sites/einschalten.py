@@ -37,13 +37,9 @@ URL_THUMBNAIL = URL_MAIN + '/api/image/poster'
 
 
 def _hasNextPage(sHtmlContent, iPage):
-    """Bietet die Seite selbst eine Folgeseite an?
-
-    Die Blaetter-Leiste der Seite laesst den "Weiter"-Link auf der letzten Seite weg
-    (gemessen: Sammlungen Seite 27 verlinkt 26 und 28, Seite 28 nur noch 27). Ohne
-    diese Pruefung stand am Listenende ein Weiter-Eintrag, der nur zu "Es wurde kein
-    Eintrag gefunden" fuehrte. Kostet keinen Zusatzabruf — der Link steht in der
-    Antwort, die ohnehin schon geladen ist.
+    """Bietet die Seite selbst eine Folgeseite an? Die Blaetter-Leiste laesst den "Weiter"-Link auf der letzten Seite
+    weg — ohne die Pruefung stuende am Listenende ein Weiter-Eintrag ins Leere. Kein Zusatzabruf: der Link steht
+    in der geladenen Antwort.
     """
     if not sHtmlContent:
         return False
@@ -61,8 +57,7 @@ def load():
     cGui().addFolder(cGuiElement(cConfig().getLocalizedString(30501), SITE_IDENTIFIER, 'showEntries'), params)  # Aktuelle Releases
     params.setParam('sUrl', URL_LAST_MOVIES)
     cGui().addFolder(cGuiElement(cConfig().getLocalizedString(30500), SITE_IDENTIFIER, 'showEntriesLast'), params)  # Neu auf der Seite
-    # Seit dem 10.09.2026 (Kategorien-Durchgang): die zwei Bereiche der Seiten-Navigation,
-    # die noch fehlten — „Alle Filme“ und „Genres“; beide nutzen das Karten-Markup
+    # Die zwei Bereiche der Seiten-Navigation „Alle Filme" und „Genres": beide nutzen das Karten-Markup
     # der uebrigen Listen, showEntries liest sie unveraendert
     params.setParam('sUrl', URL_ALL_MOVIES)
     cGui().addFolder(cGuiElement(cConfig().getLocalizedString(30502), SITE_IDENTIFIER, 'showEntries'), params)  # Filme
@@ -74,10 +69,8 @@ def load():
 
 
 def showGenres():
-    """Genre-Uebersicht der Seite: Kacheln mit `title="<Genre>" href="/genres/<id>"`.
-
-    Die Namen kommen von der Seite (TMDb-Schema, deutsch), nichts steht fest im
-    Code. Jede Genreliste blaettert wie die anderen ueber ?page=N.
+    """Genre-Uebersicht der Seite: Kacheln mit `title="<Genre>" href="/genres/<id>"`; die Namen kommen von der Seite,
+    jede Genreliste blaettert ueber ?page=N.
     """
     oGui = cGui()
     params = ParameterHandler()
@@ -108,12 +101,10 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
     
     oRequest = cRequestHandler(sUrl, ignoreErrors=(sGui is not False))
     sHtmlContent = oRequest.request()
-    # Der Match darf die Objektgrenze nicht ueberschreiten ([^{}] statt .*?): im
-    # ng-state steht vor den Filmen oft das Kollektionsobjekt mit seinem Genre-Array
-    # ({"id":27,"name":"Horror"}), und ein offenes .*? lief von dessen id bis zum
-    # Titel des ersten Films - der bekam dann die Genre-ID und endete in einem
-    # 404 auf /api/movies/27/watch (20 von 31 Kollektionen, 01.09.2026).
-    pattern = '{"id":([^,"]+)[^{}]*?"title":"([^"]+)[^{}]*?Date":"([^-]+)[^{}]*?"posterPath":"([^"]+)[^{}]*?collectionId":([^}]+)'
+    # Der Match bleibt im Objekt ([^{}] statt .*?: davor steht oft das Kollektionsobjekt mit Genre-Array, ein offenes
+    # .*? gaebe dem ersten Film die Genre-ID, 404 auf /api/movies/<genre>/watch) und im Feld: Datum und Poster koennen
+    # leer sein (""), [^-"]* und [^"]* statt [^-]+ und [^"]+ — sonst liefe der Match in den naechsten Titel.
+    pattern = '{"id":([^,"]+)[^{}]*?"title":"([^"]+)[^{}]*?Date":"([^-"]*)[^{}]*?"posterPath":"([^"]*)[^{}]*?collectionId":([^}]+)'
     isMatch, aResult = cParser.parse(sHtmlContent, pattern)
     if not isMatch:
         if not sGui: oGui.showInfo()
@@ -125,18 +116,18 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
         if sSearchText and not cParser.searchTitle(sSearchText, sName):
             continue
         oGuiElement = cGuiElement(sName, SITE_IDENTIFIER, 'showHosters')
-        oGuiElement.setYear(sYear)
-        oGuiElement.setThumbnail(URL_THUMBNAIL + sThumbnail)
+        if sYear:
+            oGuiElement.setYear(sYear)
+        if sThumbnail:
+            oGuiElement.setThumbnail(URL_THUMBNAIL + sThumbnail)
         oGuiElement.setMediaType('movie')
         params.setParam('sName', sName)
         params.setParam('sThumbnail', sThumbnail)
         params.setParam('entryUrl', sUrl)
         oGui.addFolder(oGuiElement, params, False, total)
         iShown += 1
-    # Kamen Treffer an, wurden aber ALLE vom Titelfilter verworfen, stand
-    # hier bisher ein leeres Verzeichnis ohne Hinweis (belegt mit "2019").
-    # BEWUSST VOR dem Pagination-Block: dessen Bedingung schliesst die Suche
-    # aus, die Meldung wuerde dort nie erreicht.
+    # Kamen Treffer an, wurden aber ALLE vom Titelfilter verworfen: Hinweis statt leerem Verzeichnis.
+    # BEWUSST VOR dem Pagination-Block, dessen Bedingung die Suche ausschliesst.
     if not sGui and not iShown:
         oGui.showInfo()
     if not sGui and not sSearchText:
@@ -183,7 +174,7 @@ def showCollections(entryUrl=False, sGui=False, sSearchText=False):
         params.setParam('sName', sName)
         params.setParam('sThumbnail', sThumbnail)
         params.setParam('entryUrl', sUrl)
-        oGui.addFolder(oGuiElement, params, total)
+        oGui.addFolder(oGuiElement, params, True, total)
     if not sGui and not sSearchText:
         sPageNr = int(params.getValue('page'))
         if sPageNr == 0:
@@ -202,10 +193,13 @@ def showCollectionEntries(sGui=False, sSearchText=False):
     oGui = sGui if sGui else cGui()
     params = ParameterHandler()
     entryUrl = URL_COLLECTIONS + '/' + params.getValue('entryUrl')
+    # Die Kollektion steht im Aufruf unter entryUrl, Kodi gibt ihn sortiert weiter: ohne sie bekommen die Filme ihre
+    # Werte in derselben Folge wie in den anderen Listen, sonst stuende entryUrl vorn und der Haken waere ein anderer.
+    params = params.copy(without=('entryUrl',))
     oRequest = cRequestHandler(entryUrl, ignoreErrors=(sGui is not False))
     sHtmlContent = oRequest.request()
     # Objektgrenze [^{}] statt .*? — Begruendung am Muster in showEntries.
-    pattern = '{"id":([^,"]+)[^{}]*?"title":"([^"]+)[^{}]*?Date":"([^-]+)[^{}]*?"posterPath":"([^"]+)[^{}]*?collectionId":([^}]+)'
+    pattern = '{"id":([^,"]+)[^{}]*?"title":"([^"]+)[^{}]*?Date":"([^-"]*)[^{}]*?"posterPath":"([^"]*)[^{}]*?collectionId":([^}]+)'
     isMatch, aResult = cParser.parse(sHtmlContent, pattern)
     if not isMatch:
         if not sGui: oGui.showInfo()
@@ -215,8 +209,10 @@ def showCollectionEntries(sGui=False, sSearchText=False):
         if sSearchText and not cParser.searchTitle(sSearchText, sName):
             continue
         oGuiElement = cGuiElement(sName, SITE_IDENTIFIER, 'showHosters')
-        oGuiElement.setYear(sYear)
-        oGuiElement.setThumbnail(URL_THUMBNAIL + sThumbnail)
+        if sYear:
+            oGuiElement.setYear(sYear)
+        if sThumbnail:
+            oGuiElement.setThumbnail(URL_THUMBNAIL + sThumbnail)
         oGuiElement.setMediaType('movie')
         params.setParam('sName', sName)
         params.setParam('sThumbnail', sThumbnail)
@@ -241,7 +237,7 @@ def showEntriesLast(entryUrl=False, sGui=False, sSearchText=False):
     oRequest = cRequestHandler(sUrl, ignoreErrors=(sGui is not False))
     sHtmlContent = oRequest.request()
     # Objektgrenze [^{}] statt .*? — Begruendung am Muster in showEntries.
-    pattern = '{"id":([^,"]+)[^{}]*?"title":"([^"]+)[^{}]*?Date":"([^-]+)[^{}]*?"posterPath":"([^"]+)[^{}]*?collectionId":([^}]+)'
+    pattern = '{"id":([^,"]+)[^{}]*?"title":"([^"]+)[^{}]*?Date":"([^-"]*)[^{}]*?"posterPath":"([^"]*)[^{}]*?collectionId":([^}]+)'
     isMatch, aResult = cParser.parse(sHtmlContent, pattern)
     if not isMatch:
         if not sGui: oGui.showInfo()
@@ -252,8 +248,10 @@ def showEntriesLast(entryUrl=False, sGui=False, sSearchText=False):
         if sSearchText and not cParser.searchTitle(sSearchText, sName):
             continue
         oGuiElement = cGuiElement(sName, SITE_IDENTIFIER, 'showHosters')
-        oGuiElement.setYear(sYear)
-        oGuiElement.setThumbnail(URL_THUMBNAIL + sThumbnail)
+        if sYear:
+            oGuiElement.setYear(sYear)
+        if sThumbnail:
+            oGuiElement.setThumbnail(URL_THUMBNAIL + sThumbnail)
         oGuiElement.setMediaType('movie')
         params.setParam('sName', sName)
         params.setParam('sThumbnail', sThumbnail)
@@ -282,11 +280,10 @@ def showHosters():
     pattern = 'streamUrl":"([^"]+)'
     isMatch, aResult = cParser.parse(sHtmlContent, pattern)
     if not isMatch: return
-    sQuality = '720'
     for sUrl in aResult:
         sName = cParser.urlparse(sUrl)
         if cConfig().isBlockedHoster(sName)[0]: continue # Hoster aus settings.xml oder deaktivierten Resolver ausschließen
-        hoster = {'link': sUrl, 'name': sName, 'displayedName': '%s [I][%sp][/I]' % (sName, sQuality), 'quality': sQuality}
+        hoster = {'link': sUrl, 'name': sName, 'displayedName': sName}
         hosters.append(hoster)
     if hosters:
         hosters.append('getHosterUrl')

@@ -1,12 +1,9 @@
 # -*- coding: utf-8 -*-
 # Python 3
 # Always pay attention to the translations in the menu!
-# WAF: vor der Seite haengt seit 09/2026 der Fremd-WAF HostAdmin.online. Er
-# beantwortet jeden Abruf ohne Freigabe mit einer Pruefseite (Status 200,
-# Proof-of-Work). Alle Abrufe laufen deshalb ueber _requestGated(): Pruefseite
-# erkennen, lokal rechnen (captcha/local/), einreichen, einmal neu
-# holen. Die Freigabe haengt an zwei Cookies UND am User-Agent UND an der IP —
-# daher der feste Sitzungs-UA (_sessionUA) und das Sichern der Cookies von Hand.
+# WAF: vor der Seite haengt der Fremd-WAF HostAdmin.online (Pruefseite mit Proof-of-Work, Status 200). Alle Abrufe
+# laufen ueber _requestGated(): erkennen, lokal rechnen (captcha/local/), einreichen, einmal neu holen. Die Freigabe
+# haengt an zwei Cookies, am User-Agent und an der IP — der UA ist fest, die Cookies werden gesichert.
 
 import concurrent.futures
 import json
@@ -41,67 +38,24 @@ ACTIVE = cConfig().getSetting('plugin_' + SITE_IDENTIFIER)
 
 URL_MAIN = 'https://' + DOMAIN
 URL_SERIES = URL_MAIN + '/stream/serie/'
-# Die Suche geht als Formular an die Startadresse, nicht an /index.php?do=search: seit dem 05.11.2026
-# legt die Seite auf jede Adresse mit do=search in der Zeile eine Cloudflare-Pruefung (403 mit
-# cf-mitigated, auf .com und .to gleich), die Kodi nicht loesen kann — mit do, subaction und story nur
-# im Rumpf antwortet dieselbe Seite normal mit der Trefferliste (gemessen 05.11.2026, beide Domains,
-# auch die Folgeseiten ueber search_start)
+# Die Suche geht als Formular an die Startadresse, nicht an /index.php?do=search: auf jede Adresse mit do=search
+# in der Zeile legt die Seite eine Cloudflare-Pruefung (403), die Kodi nicht loesen kann — mit do, subaction und
+# story nur im Rumpf antwortet dieselbe Seite mit der Trefferliste (auch die Folgeseiten ueber search_start).
 URL_SEARCH = URL_MAIN + '/'
 
-# --- Hoster ---------------------------------------------------------------
-# kinoger versteckt seine Hoster hinter eigenen Domains. Der Name des
-# JavaScript-Blocks (pw./fsst./go./ollhd.) sagt NICHTS ueber den Hoster aus —
-# auf derselben Seite lag schon die fsst-Domain im pw-Block und die pw-Domain
-# im fsst-Block. Der Hoster wird daher ausschliesslich an der URL erkannt.
-# Es gibt keine Eigenaufloesung mehr, jede Domain laeuft ueber ResolveURL
-# (dahinter stehen Streamix, FileLions, VOE, Byse und KinoGer — welche Subdomain
-# welchem Hoster gehoert, entscheidet ResolveURL an der Adresse).
-# Ohne passendes Plugin faellt die Domain ueber isBlockedHoster raus.
+# Hoster: kinoger versteckt sie hinter eigenen Domains, der Name des JavaScript-Blocks (pw./fsst./go./ollhd.) sagt
+# NICHTS ueber den Hoster — er wird nur an der URL erkannt. Jede Domain laeuft ueber ResolveURL (welche Subdomain
+# welchem Hoster gehoert, entscheidet ResolveURL); ohne passendes Plugin faellt sie ueber isBlockedHoster raus.
 
-# kinoger.be ist domain-locked: ohne passenden Referer liefert der Embed nur
-# "Video embed restricted for this domain", der Resolver findet dann keine Quelle.
-# kinoger.re (Byse) ist ebenso an die Einbettseite gebunden: ohne sie antwortet die
-# Byse-API mit 403 "embedding from kinoger.re is not allowed for this video" (gemessen
-# 19.10.2026, mit einer fremden Einbettseite ebenso).
-# ResolveURL nimmt den Referer ueber die $$-Konvention entgegen (wie in filmpalast.py),
-# der FileLions-Resolver wertet sie als Referer aus, der Byse-Resolver als Einbettseite
-# (X-Embed-Origin/-Referer). Akzeptiert wird jede kinoger-Hauptdomain
-# (.to und .com live geprueft), deshalb URL_MAIN statt fester Adresse — so folgt der
-# Referer automatisch der Domain-Einstellung des Plugins.
+# kinoger.be und kinoger.re (Byse) sind an die Einbettseite gebunden: ohne passenden Referer liefert der Embed
+# "Video embed restricted" bzw. die Byse-API 403. Der Referer geht ueber die $$-Konvention an ResolveURL (wie in
+# filmpalast.py); URL_MAIN statt fester Adresse, so folgt er der Domain-Einstellung des Plugins.
 HOST_REFERER_REQUIRED = ('kinoger.be', 'kinoger.re')
 
 
-# --- WAF (HostAdmin.online) ------------------------------------------------
-# Gemessen 19.09.2026: frei ist die Seite nur mit BEIDEN Cookies
-# (ha-waf-ticket-secure von der Pruefseite, ha-waf-hash-secure aus der Antwort
-# auf die Einreichung), mit demselben User-Agent wie beim Loesen und von
-# derselben IP. Eine Freigabe gilt fuer alle Pfade, die Cookies nennen 30
-# Minuten. Wie lange sie wirklich traegt, haengt vom Besucher ab (gemessen
-# 21.09.2026): am Testgeraet trug EINE Loesung die ganze Sitzung (14 Minuten,
-# Pausen bis 156 s), aus einem Rechenzentrum verfiel sie nach rund 15 s ohne
-# Abruf und wurde beim naechsten Klick neu geloest. Das dritte Cookie
-# ha-waf-hist (seit 21.09.2026, ein Verlaufs-Cookie) braucht die Freigabe nicht.
-WAF_UA_PROPERTY = 'xstream.kinoger.sessionUA'
-
-
-def _sessionUA():
-    """Ein User-Agent fuer die ganze Kodi-Sitzung.
-
-    Jeder Klick ist ein eigener Aufruf des Addons, und die Freigabe des WAF haengt
-    am UA — sie darf nicht davon abhaengen, welchen UA der requestHandler beim
-    naechsten Aufruf liefert. Deshalb liegt der einmal gewaehlte UA als
-    Window-Property vor (wie lastSearchText). Nach einem Kodi-Neustart oder dem
-    Leeren des Caches wird neu gewaehlt; passt die alte Freigabe dann nicht mehr,
-    kommt die Pruefseite und wird neu geloest.
-    """
-    win = xbmcgui.Window(10000)
-    sUA = win.getProperty(WAF_UA_PROPERTY)
-    if not sUA:
-        sUA = cRequestHandler.RandomUA()
-        win.setProperty(WAF_UA_PROPERTY, sUA)
-    return sUA
-
-
+# WAF (HostAdmin.online): frei ist die Seite nur mit BEIDEN Cookies (ha-waf-ticket-secure von der Pruefseite,
+# ha-waf-hash-secure aus der Antwort auf die Einreichung), demselben User-Agent wie beim Loesen und derselben IP.
+# Eine Freigabe gilt fuer alle Pfade; wie lange sie traegt, haengt vom Besucher ab (ha-waf-hist braucht sie nicht).
 class _HeaderResponse:
     """Minimal-Antwort fuer LWPCookieJar.make_cookies(): kennt nur info()."""
 
@@ -113,16 +67,9 @@ class _HeaderResponse:
 
 
 def _saveResponseCookies(oRequest, sUrl):
-    """Set-Cookie-Zeilen der letzten Antwort von Hand in die Cookie-Datei schreiben.
-
-    Entstanden am 19.09.2026, als der requestHandler je Domain EINEN Opener
-    wiederverwendete und dessen Cookie-Speicher der des ERSTEN Abrufs blieb:
-    das hash-Cookie der Einreichung kam beim Folgeabruf nie an, die Pruefseite
-    kam wieder. Seit dem 02.11.2026 legt der requestHandler die Cookies jeder
-    Antwort selbst in die Dose der Domain und speichert sie (_cookieJar) — der
-    Weg hier ist damit doppelt, aber unschaedlich (dieselben Cookies, dieselbe
-    Dose); er bleibt, bis die WAF-Freigabe ohne ihn live belegt ist (am
-    02.11.2026 noch nicht). Das Parsen macht die Standardbibliothek (Max-Age, Domain, Secure).
+    """Set-Cookie-Zeilen der letzten Antwort von Hand in die Cookie-Datei schreiben. Der requestHandler legt die
+    Cookies jeder Antwort selbst in die Dose der Domain (_cookieJar) — der Weg hier ist doppelt, aber unschaedlich
+    (dieselben Cookies, dieselbe Dose); er bleibt, bis die WAF-Freigabe ohne ihn belegt ist.
     """
     oHeaders = oRequest.getResponseHeader()
     if not hasattr(oHeaders, 'get_all'):
@@ -140,15 +87,11 @@ def _passWaf(sGateHtml):
     if not aBody:
         return False
     sVerifyUrl = URL_MAIN + HOSTADMIN_VERIFY_PATH
-    # data als str = roher JSON-Rumpf; ohne eigenen Content-Type setzt der
-    # Handler form-urlencoded. KOMPAKT serialisieren (keine Leerzeichen): der
-    # WAF haelt den Datensatz `data` bytegleich gegen seinen Hash, mit den
-    # Standard-Trennzeichen von json.dumps lehnt er ab (403, gemessen
-    # 24.09.2026). ignoreErrors: eine Ablehnung (403) bekommt kein Fenster,
-    # der Aufrufer meldet ueber die leere Liste.
+    # data als str = roher JSON-Rumpf (ohne eigenen Content-Type setzt der Handler form-urlencoded). KOMPAKT
+    # serialisieren: der WAF haelt `data` bytegleich gegen seinen Hash, mit Standard-Trennzeichen lehnt er ab (403).
+    # ignoreErrors: eine Ablehnung bekommt kein Fenster, der Aufrufer meldet ueber die leere Liste.
     oVerify = cRequestHandler(sVerifyUrl, caching=False, ignoreErrors=True, method='POST',
                               data=json.dumps(aBody, separators=(',', ':')))
-    oVerify.addHeaderEntry('User-Agent', _sessionUA())
     oVerify.addHeaderEntry('Content-Type', 'application/json')
     oVerify.addHeaderEntry('Accept', '*/*')
     oVerify.addHeaderEntry('Origin', URL_MAIN)
@@ -164,17 +107,10 @@ def _passWaf(sGateHtml):
 
 
 def _requestGated(oRequest):
-    """request() mit WAF-Behandlung. EIN Anlauf je Aufruf, keine Schleife.
-
-    Ablauf bei einer Pruefseite: Cache-Eintrag verwerfen (sie kommt mit Status
-    200 und wurde wie Inhalt gecacht), loesen, einreichen, EINMAL neu holen —
-    drei Netzabrufe, mehr nicht: die Gegenseite kippt unter Last in
-    Zeitueberschreitungen. Scheitert etwas, kommt '' zurueck und der Aufrufer
-    zeigt seine normale Leer-Meldung; der naechste Klick ist der naechste Versuch.
-    Eine Inhaltsseite, auf der der WAF nur im Hintergrund mitlaeuft
-    (is_hostadmin_background), ist keine Pruefseite und gilt als Inhalt.
+    """request() mit WAF-Behandlung, EIN Anlauf je Aufruf: bei einer Pruefseite den Cache-Eintrag verwerfen
+    (sie kommt mit 200 und wurde gecacht), loesen, einreichen, EINMAL neu holen — mehr nicht, die Gegenseite
+    kippt unter Last. Scheitert etwas, kommt '' zurueck; eine Inhaltsseite mit WAF im Hintergrund ist Inhalt.
     """
-    oRequest.addHeaderEntry('User-Agent', _sessionUA())
     sHtmlContent = oRequest.request()
     if not sHtmlContent or sHtmlContent in REQUEST_ERRORS or not is_hostadmin_gate(sHtmlContent):
         if is_hostadmin_background(sHtmlContent):
@@ -215,21 +151,17 @@ def showGenre():
     params = ParameterHandler()
     oRequest = cRequestHandler(URL_MAIN)
     sHtmlContent = _requestGated(oRequest)
-    # Markup: <li class="links"><a href="/main/action/"><img ... /> Action</a></li>
-    # Der erste Eintrag ("Alle Filme") nutzt zusaetzlich <b>...</b> — daher beide Formen.
-    # WICHTIG: kein .*?/>-Pattern verwenden. Der requestHandler entfernt Zeilenumbrueche,
-    # dadurch laeuft ein solches Pattern in das naechste <li> und paart die URL von
-    # Eintrag N mit dem Namen von Eintrag N+1 (jeder Genre-Link zeigt dann falsch).
+    # Markup: <li class="links"><a href="/main/action/"><img ... /> Action</a></li>, der erste Eintrag mit <b>...</b>.
+    # KEIN .*?/>-Pattern: der requestHandler entfernt Zeilenumbrueche, ein solches Pattern liefe ins naechste <li> und
+    # paarte die URL von Eintrag N mit dem Namen von Eintrag N+1.
     pattern = r'<li class="links"><a href="([^"]+)"><img[^>]*/>\s*(?:<b>)?([^<]+?)(?:</b>)?</a>'
     isMatch, aResult = cParser.parse(sHtmlContent, pattern)
     if not isMatch:
         cGui().showInfo()
         return
 
-    # Die Sidebar der Seite IST das Menue: "Alle Filme" (= Startseite) + 32 Genres.
-    # Raus fliegen: "Alle Filme" (steht schon als "Neu auf der Seite" im Hauptmenue),
-    # "Serie" (/main/serie/ liefert identisch dasselbe wie URL_SERIES, eigener Punkt)
-    # und "Erwachsene" (Erotik — wie bei den anderen Sites in xStream ausgeblendet).
+    # Die Sidebar der Seite IST das Menue ("Alle Filme" + Genres). Raus: "Alle Filme" (steht als "Neu auf der Seite"
+    # im Hauptmenue), "Serie" (identisch mit URL_SERIES) und "Erwachsene" (wie bei den anderen Sites ausgeblendet).
     skip = ('/main/serie/', '/main/erwachsene/')
     for sUrl, sName in aResult:
         if not sUrl.startswith('/main/') or sUrl in skip:
@@ -240,16 +172,9 @@ def showGenre():
 
 
 def _searchRequest(sSearchText, iPage=1, bIgnoreErrors=False):
-    """Abruf einer Suchseite. Die Suche ist ein Formular (do=search, als Rumpf
-    geschickt), die Folgeseiten blaettern ueber `search_start` und `result_from`
-    — genau das setzt das list_submit-JS der Seite (Mitschnitt 21.10.2026:
-    `frm.result_from.value=(prm-1) * 12 + 1; frm.search_start.value=prm;
-    frm.submit()`).
-
-    Der Weiter-Eintrag traegt nur Begriff und Seitenzahl, der Abruf entsteht
-    hier aus dem rohen Begriff (Regel: roh im Parameter,
-    kodiert nur am Abruf; bis zum 02.11.2026 loeste der Parameterweg eine fertige
-    Adresse ohnehin wieder auf, unquote_plus).
+    """Abruf einer Suchseite: ein Formular (do=search im Rumpf), die Folgeseiten blaettern ueber search_start und
+    result_from wie das list_submit-JS der Seite. Der Weiter-Eintrag traegt nur Begriff und Seitenzahl, der Abruf
+    entsteht hier aus dem rohen Begriff.
     """
     oRequest = cRequestHandler(URL_SEARCH, ignoreErrors=bIgnoreErrors)
     oRequest.addParameters('do', 'search')
@@ -264,14 +189,9 @@ def _searchRequest(sSearchText, iPage=1, bIgnoreErrors=False):
 
 
 def _searchPages(sHtmlContent, iPage):
-    """Seitenlage der Suche aus der Blaetterleiste: (hat Folgeseite, letzte Seite).
-
-    Die Suchseite blaettert nicht ueber Links, sondern ueber `list_submit(N)` im
-    onclick — die Leiste fuehrt jede andere Seite so, die aktive als <span>, und
-    auf der letzten Seite steht keine hoehere Zahl mehr. Die hoechste Zahl ist
-    die letzte Seite (die Leiste zeigt sie auch hinter der Auslassung: "love"
-    2..10 und 16), eine hoehere Zahl als die aktive belegt die Folgeseite. Ohne
-    Leiste gibt es nur diese eine Seite (gemessen 21.10.2026 ueber 11 Begriffe).
+    """Seitenlage der Suche aus der Blaetterleiste: (hat Folgeseite, letzte Seite). Die Leiste fuehrt jede andere
+    Seite als list_submit(N), auch hinter der Auslassung; die hoechste Zahl ist die letzte Seite, ohne Leiste gibt
+    es nur diese eine.
     """
     aPages = set(int(x) for x in re.findall(r'list_submit\((\d+)\)', sHtmlContent))
     iLast = max(aPages | {iPage})
@@ -296,8 +216,8 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
     pattern = 'class="title".*?href="([^"]+)">([^<]+).*?src="([^"]+)(.*?)</a> </span>'
     while True:
         if sSearchText:
-            # Eine Folgeseite der Suche meldet Fehler nicht als Fenster: dort gilt wie
-            # beim Blaettern „Kein Eintrag gefunden" (Seite 1 meldet wie bisher).
+            # Folgeseiten der Suche melden Fehler nicht als Fenster: dort gilt wie beim Blaettern
+            # „Kein Eintrag gefunden".
             oRequest = _searchRequest(sSearchText, iPage, sGui is not False or iPage > 1)
         else:
             oRequest = cRequestHandler(entryUrl, ignoreErrors=(sGui is not False))
@@ -310,10 +230,8 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
         bNext, iLast = _searchPages(sHtmlContent, iPage)
         if aResult or sGui or not bNext:
             break
-        # Seite nach dem Titelfilter leer, aber die Leiste fuehrt eine Folgeseite:
-        # gleich weiterblaettern statt dem Nutzer leere Seiten zu zeigen (gefunden
-        # 21.10.2026 an hdfilme „der pate"). Nur in der Einzelsuche — die globale
-        # Suche bleibt bei Seite 1.
+        # Seite nach dem Titelfilter leer, aber die Leiste fuehrt eine Folgeseite: gleich weiterblaettern statt
+        # leere Seiten zu zeigen. Nur in der Einzelsuche, die globale Suche bleibt bei Seite 1.
         iPage += 1
     if not isMatch:
         if not sGui:
@@ -324,11 +242,9 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
     iShown = 0
     isTvshow = False
     for sUrl, sName, sThumbnail, sDummy in aResult:
-        # Serie erkennen: Staffel im Titel, Serien-Kategorie oder der Staffel-Marker
-        # (<div style="text-align:right;">S01-03E...) im Eintrag.
-        # Serien-Marker der Site steht rechts oben im Eintrag ("S01-03E01-06"). Die Site
-        # setzt das <b> mal VOR, mal HINTER das <div> — beide Formen muessen greifen,
-        # sonst gelten die meisten Serien als Film (getestet: 5/12 vs 12/12).
+        # Serie erkennen: Staffel im Titel, Serien-Kategorie oder der Staffel-Marker rechts oben im Eintrag
+        # (<div style="text-align:right;">S01-03E01-06); die Seite setzt das <b> mal VOR, mal HINTER das <div> —
+        # beide Formen muessen greifen, sonst gelten die meisten Serien als Film.
         isTvshow = bool(re.search(r'text-align:right;">(?:<b>)?S\d', sDummy)) \
             or 'staffel' in sName.lower() or '/serie/' in entryUrl
         sName = sName.strip()
@@ -360,10 +276,8 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
     if sGui:
         return
     if sSearchText:
-        # Suche: eine Seite je Aufruf, die Folgeseite ueber den Weiter-Eintrag mit
-        # Begriff und Seitenzahl (Bauform wie bei den anderen Seiten). Leere Seiten
-        # wurden oben uebersprungen; ohne Treffer und ohne Folgeseite kommt die
-        # Meldung „Kein Eintrag gefunden" (belegt mit "koenig", 01.09.2026).
+        # Suche: eine Seite je Aufruf, die Folgeseite ueber den Weiter-Eintrag mit Begriff und Seitenzahl; ohne
+        # Treffer und ohne Folgeseite kommt „Kein Eintrag gefunden".
         if not iShown:
             oGui.showInfo()
         if bNext:
@@ -372,10 +286,8 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
             nextParams.setParam('page', iPage + 1)
             oGui.addNextPage(SITE_IDENTIFIER, 'showEntries', nextParams, cGui.pageInfo(iPage, iLast))
     else:
-        # Seitenlage fuer den Weiter-Eintrag: die hoechste Zahl der Blaetterleiste ist
-        # das Listenende — bei langen Listen steht sie hinter der "…"-Auslassung, bei
-        # kurzen sind ohnehin alle Zahlen da (gemessen 04.09.2026 gegen die bisektierten
-        # Enden, kurz wie lang). Die aktive Seite steht als <span> in derselben Leiste.
+        # Seitenlage fuer den Weiter-Eintrag: die hoechste Zahl der Leiste ist das Listenende (bei langen Listen
+        # hinter der „…"-Auslassung), die aktive Seite steht als <span> in derselben Leiste.
         sPageInfo = ''
         isMatchNav, sNav = cParser.parseSingleResult(sHtmlContent, r'class=\"navigation\"[^>]*>(.*?)</div>')
         if isMatchNav:
@@ -392,12 +304,9 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
 
 
 def _parseProviderMatrix(sHtmlContent):
-    """Alle Player-Bloecke der Seite als Matrix {jsName: [[Staffel1-URLs], [Staffel2-URLs], ...]}.
-
-    Seiten-Markup: <script>pw.init(); pw.show(3,[['S1E1','S1E2'],['S2E1'],['S3E1']])</script>
-    Bei Filmen ist es derselbe Aufbau mit genau einer "Staffel" und einer "Episode".
-    Die inneren Listen enthalten teils Platzhalter statt Links (z.B. 'ссылка') — es
-    werden nur echte http-URLs uebernommen, sonst stimmt die Episodenzaehlung nicht.
+    """Alle Player-Bloecke der Seite als Matrix {jsName: [[Staffel1-URLs], [Staffel2-URLs], ...]} aus
+    <script>pw.init(); pw.show(3,[['S1E1','S1E2'],['S2E1']])</script> (Filme: eine "Staffel", eine "Episode").
+    Nur echte http-URLs, Platzhalter wie 'ссылка' fliegen raus — sonst stimmt die Episodenzaehlung nicht.
     """
     matrix = {}
     for sProvider, sData in re.findall(r"(\w+)\.show\(\s*\d+\s*,\s*(\[\[.*?\]\])\s*[,)]", sHtmlContent):
@@ -494,20 +403,9 @@ def showEpisodes(staffel=None, htmlContent=None):
 
 
 def _buildHosters(aUrls):
-    """Hoster-Dicts aus den Player-URLs. Erkennung ausschliesslich ueber die Domain.
-
-    Alle Domains gehen denselben Weg: hat ResolveURL einen Resolver, wird durchgereicht,
-    sonst faellt der Eintrag ueber isBlockedHoster raus, damit nichts in der Liste steht,
-    was nicht abspielt. Die Subdomains der Seite und die externen Hoster (Firestream,
-    VOE, Veev, DSVPlay) sind damit abgedeckt, ohne sie hier einzeln zu pflegen.
-    Eine Ausnahme betrifft kinoger.be und kinoger.re: der Referer (HOST_REFERER_REQUIRED),
-    oben begruendet.
-
-    WICHTIG: fuer den Blocked-Check den VOLLEN Hostnamen nehmen, nicht wie sonst
-    ueblich nur den ersten Namensteil. kinoger versteckt seine Hoster hinter
-    eigenen Subdomains — mit 'Kinoger' als Suchbegriff wuerden die alle faelschlich
-    auf den KinoGer-Resolver passen und als spielbar gelistet, obwohl sie es nicht
-    sind.
+    """Hoster-Dicts aus den Player-URLs, erkannt nur an der Domain: hat ResolveURL einen Resolver, wird
+    durchgereicht, sonst faellt der Eintrag ueber isBlockedHoster raus (kinoger.be/.re mit Referer, oben). Der
+    Blocked-Check nimmt den VOLLEN Hostnamen: mit 'Kinoger' passten alle Subdomains auf den KinoGer-Resolver.
     """
     hosters = []
     for sUrl in aUrls:
@@ -524,8 +422,7 @@ def _buildHosters(aUrls):
         # sName kommt aus cParser.urlparse und ist Title-Case ('Kinoger.Be'), daher .lower()
         if sName.lower() in HOST_REFERER_REQUIRED:
             sLink = '%s$$%s/' % (sUrl, URL_MAIN)  # Referer fuer ResolveURL, siehe oben
-        hosters.append({'link': sLink, 'name': sName, 'displayedName': '%s [I][720p][/I]' % sName,
-                        'quality': '720'})
+        hosters.append({'link': sLink, 'name': sName, 'displayedName': sName})
     return hosters
 
 

@@ -1,25 +1,9 @@
 # -*- coding: utf-8 -*-
 # Python 3
 #
-# Gate-Muster (Schemas) fuer Anti-Bot-Huerden, die VOR einer Hoster-Seite
-# stehen. Gilt fuer alles, was mehrere Hoster oder Seiten betrifft — ein Gate,
-# das nur zu einer Seite gehoert, bleibt in deren Site-File (serienstream
-# `_passRedirectGate`, burningseries reCAPTCHA).
-#
-# Rollen im Captcha-Ordner: captcha_solver.py ist die bezahlte Dienst-Anbindung
-# (2captcha), das Paket local/ rechnet selbst (Altcha, HostAdmin), captcha_helper.py ist
-# der Klebstoff (Bereitschaft, solve_*, Sitekey-Extraktoren) — und hier stehen
-# die Muster. Je Schema ein Erkenner `matches(html)` und ein Raeumer
-# `clear(...)`; `clear_gate(url)` darunter ist der Dispatcher, den
-# gui/hoster.py aufruft.
-#
-# Erkennung IMMER ueber das Markup, nie ueber eine Domainliste: im ganzen
-# Captcha-Kern steht kein Hostername, der Weg haengt allein am Verhalten der
-# Seite. Wer ein neues Schema baut, schreibt einen Erkenner und einen Raeumer
-# und haengt die Klasse an SCHEMAS — der Dispatcher laedt die Seite EINMAL und
-# reicht dasselbe HTML an alle Erkenner (der Abruf ist der teure Schritt, und
-# er laeuft bewusst ueber ResolveURLs Net, damit das Freigabe-Cookie in dem
-# Jar landet, den der Resolver danach benutzt).
+# Gate-Muster fuer Anti-Bot-Huerden VOR einer Hoster-Seite (ein Gate, das nur zu einer Seite gehoert, bleibt in deren
+# Site-File). Je Schema ein Erkenner `matches(html)` (nur am Markup, nie an einer Domainliste) und ein Raeumer `clear`;
+# neue Klassen haengen an SCHEMAS. Der Dispatcher `clear_gate(url)` laedt die Seite EINMAL fuer alle Erkenner.
 
 import re
 from urllib.parse import urlparse
@@ -29,32 +13,16 @@ from resources.lib.config import cConfig
 from resources.lib.tools import infoDialog
 from resources.lib.captcha.captcha_helper import captcha_ready, solve_turnstile, extract_turnstile_sitekey
 
-# Kennzeichen einer Seite mit Cloudflare Turnstile: der Anfang der Skript-Adresse
-# des Widgets (challenges.cloudflare.com/turnstile/v0/api.js, in der
-# Kompatibilitaets-Form mit ?compat=recaptcha — Cloudflare-Turnstile-Doku, gelesen
-# 14.10.2026). Im Kompatibilitätsmodus heisst das Widget-Element 'g-recaptcha' und
-# das Antwortfeld 'g-recaptcha-response', Google ist dabei nicht beteiligt
+# Kennzeichen einer Seite mit Cloudflare Turnstile: der Anfang der Skript-Adresse des Widgets
+# (challenges.cloudflare.com/turnstile/v0/api.js, auch mit ?compat=recaptcha; Cloudflare-Turnstile-Doku). Im
+# Kompatibilitaetsmodus heissen Widget-Element und Antwortfeld 'g-recaptcha' bzw. 'g-recaptcha-response' (ohne Google).
 TURNSTILE_MARKER = 'challenges.cloudflare.com/turnstile'
 
 
 class TurnstileFormGate:
-    """Schema 1: Formular mit Cloudflare Turnstile, Freigabe per Cookie.
-
-    So sieht es bei Dropload/dr0pstream aus (seit 09/2026): ohne gueltiges Token
-    liefert die Seite nur ein Formular mit dem Widget, ResolveURL findet dort
-    keinen Stream — ein Turnstile ist in reinem Python nicht loesbar. Das Token
-    wird beim Captcha-Dienst gekauft und das Formular abgeschickt; das
-    Freigabe-Cookie liegt danach im Jar von ResolveURLs Net, und der
-    unveraenderte Resolver bekommt beim naechsten Versuch die Playerseite.
-    Die Aufloesung selbst bleibt ResolveURLs Aufgabe, wir raeumen nur die
-    Anti-Bot-Huerde.
-
-    Grenzen (bewusst nicht gebaut, ohne echten Fall): ein Formular, dessen
-    `action` auf eine fremde Adresse zeigt (wir posten an die Seite selbst
-    zurueck, Dropload fuehrt action=""); eine Freigabe, die nicht am Cookie
-    haengt; eine echte Cloudflare-Zwischenseite. Braucht ein Fall davon
-    mehr als andere Feldwerte, ist das ein eigenes Schema hier — kein `if`
-    nach Hoster oder Seite in diesem.
+    """Schema 1: Formular mit Cloudflare Turnstile, Freigabe per Cookie (z.B. Dropload). Das Token wird beim Dienst
+    gekauft und das Formular an die Seite selbst zurueckgeschickt; das Freigabe-Cookie landet im Jar von ResolveURLs
+    Net. Braucht ein Fall mehr als andere Feldwerte (fremde `action`, Freigabe ohne Cookie), ist das ein eigenes Schema.
     """
     name = 'turnstile-form'
     needs_key = True    # das Token kostet, ohne Schluessel wird die Seite nicht geladen
@@ -97,26 +65,12 @@ SCHEMAS = (TurnstileFormGate,)
 
 
 def clear_gate(sUrl):
+    """Räumt ein Gate VOR einer Hoster-Playerseite (sUrl, an der ResolveURL gescheitert ist); True, wenn eines stand
+    und geräumt wurde. Entscheidend ist ResolveURLs eigenes Net: sein Cookie-Jar ist ein Klassenattribut, das
+    Freigabe-Cookie gilt so im ganzen Kodi-Aufruf, und der unveränderte Resolver bekommt die Playerseite.
     """
-    Räumt ein Gate, das VOR einer Hoster-Playerseite steht — falls eines der
-    bekannten Schemas darauf passt.
-
-    ENTSCHEIDEND ist der Weg über ResolveURLs eigenes Net: dessen Cookie-Jar
-    ist ein Klassenattribut und wird von jeder weiteren Anfrage im selben
-    Kodi-Aufruf mitbenutzt. Das Freigabe-Cookie der gelösten Runde liegt danach
-    also im Jar, und der unveränderte Resolver von ResolveURL bekommt beim
-    nächsten Versuch die Playerseite statt des Formulars.
-
-    Args:
-        sUrl (str): Die Hoster-Adresse, an der ResolveURL gescheitert ist
-
-    Returns:
-        bool: True, wenn ein Gate stand und geräumt wurde
-    """
-    # Kostenschutz: solange jedes Schema den bezahlten Dienst braucht, wird
-    # ohne Schalter oder Schluessel die Seite gar nicht erst geladen (kein
-    # Netzzugriff, keine Meldung). Ein Schema ohne Schluesselbedarf (lokal
-    # gerechnet) hebt das auf, dann prueft der Dispatcher je Schema.
+    # Kostenschutz: solange jedes Schema den bezahlten Dienst braucht, wird ohne Schalter oder Schluessel die Seite gar
+    # nicht erst geladen. Ein Schema ohne Schluesselbedarf hebt das auf, dann prueft der Dispatcher je Schema.
     if all(schema.needs_key for schema in SCHEMAS) and not captcha_ready():
         return False
 
@@ -127,19 +81,9 @@ def clear_gate(sUrl):
         return False
 
     try:
-        # user_agent im Konstruktor: derselbe User-Agent gilt danach auch fuer
-        # die Anfragen des Resolvers. Aeltere ResolveURL-Staende bauten ihren
-        # Opener (der den Cookie-Speicher an urllib haengt) erst ueber
-        # set_user_agent / set_cookies / set_proxy — ohne den Schritt landete das
-        # Freigabe-Cookie nicht im Jar und der Resolver bekam wieder das Formular
-        # (gemessen 08.09.2026: mal ging es, mal nicht). Der aktuelle Master
-        # (09/2026) baut den Opener im Konstruktor immer.
-        # ssl_verify=False wie in ResolveURLs eigenen Resolvern fuer Hoster mit
-        # unvollstaendiger Zertifikatskette (VidsSt, CimaNow, PlayHD): mit der
-        # Pruefung brach der Gate-Check dort mit CERTIFICATE_VERIFY_FAILED ab,
-        # bevor er die Seite sah (Log vom 30.09.2026, VidsSt), waehrend
-        # Gujals VidsSt-Resolver dieselbe Seite ohne Pruefung bekam. Unser
-        # requestHandler prueft ohnehin nicht; Geheimnisse gehen hier nicht mit.
+        # user_agent im Konstruktor gilt auch fuer den Resolver, und aeltere ResolveURL-Staende bauen nur so den Opener,
+        # der das Freigabe-Cookie in den Jar legt. ssl_verify=False wie ResolveURLs eigene Resolver (Hoster mit
+        # unvollstaendiger Kette): der Abruf geht an den Hoster, nicht ueber unseren requestHandler, ohne Geheimnisse.
         net = resolverCommon.Net(user_agent=resolverCommon.RAND_UA, ssl_verify=False)
         headers = {'User-Agent': resolverCommon.RAND_UA}
         response = net.http_GET(sUrl, headers=headers)

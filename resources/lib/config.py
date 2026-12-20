@@ -5,7 +5,7 @@ import xbmcaddon
 import threading
 
 from urllib.parse import urlparse
-from resources.lib.logger import logger
+from resources.lib.logger import logger, SECRET_SETTINGS
 
 class cConfig:
     _instances = {}  # Cache for addon_id -> cConfig instance
@@ -39,15 +39,15 @@ class cConfig:
     def getSetting(self, sName, default=''):
         result = self.__addon.getSetting(sName)
         if result:
+            if sName in SECRET_SETTINGS:
+                logger.secret(result)    # ein gelesener Schluessel steht danach in keiner Logzeile im Klartext
             return result
         else:
             return default
         
     def setSetting(self, id, value):
-        # Frueher stand hier `if id and value` — damit liefen alle Versuche ins
-        # Leere, einen Wert zu LOESCHEN (Domain zuruecksetzen, Statuscode
-        # verwerfen). Ein leerer String ist ein gueltiger Wert und muss
-        # gespeichert werden koennen; nur None wird weiterhin verworfen.
+        # Ein leerer String ist ein gueltiger Wert (Domain zuruecksetzen, Statuscode verwerfen) und wird gespeichert;
+        # nur None wird verworfen.
         if id and value is not None:
             with cConfig._settings_lock:
                 self.__addon.setSetting(id, value)

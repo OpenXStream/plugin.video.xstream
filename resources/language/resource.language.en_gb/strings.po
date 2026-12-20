@@ -10,10 +10,6 @@ msgctxt "#30002"
 msgid "Preferred language"
 msgstr ""
 
-msgctxt "#30004"
-msgid "Load TMDB info"
-msgstr ""
-
 msgctxt "#30005"
 msgid "Hoster selection"
 msgstr ""
@@ -226,10 +222,6 @@ msgctxt "#30241"
 msgid "Info"
 msgstr ""
 
-msgctxt "#30242"
-msgid "Action(info)"
-msgstr ""
-
 msgctxt "#30243"
 msgid "More sources"
 msgstr ""
@@ -246,14 +238,6 @@ msgctxt "#30259"
 msgid "Error retrieving URL:"
 msgstr ""
 
-msgctxt "#30260"
-msgid "Your internet provider is blocking access to this site."
-msgstr ""
-
-msgctxt "#30261"
-msgid "Fix: enable Settings > Network > 'Bypass DNS block' - or set a different DNS server in your router (e.g. google 'Fritzbox change DNS')."
-msgstr ""
-
 msgctxt "#30265"
 msgid "xStream Support Info"
 msgstr ""
@@ -264,10 +248,6 @@ msgstr ""
 
 msgctxt "#30267"
 msgid "Support Info"
-msgstr ""
-
-msgctxt "#30277"
-msgid "Auto Domain Update"
 msgstr ""
 
 msgctxt "#30278"
@@ -308,10 +288,6 @@ msgstr ""
 
 msgctxt "#30404"
 msgid "Exclude hosters"
-msgstr ""
-
-msgctxt "#30405"
-msgid "HTML cache cleared"
 msgstr ""
 
 msgctxt "#30411"
@@ -416,10 +392,6 @@ msgctxt "#30518"
 msgid "All Series"
 msgstr ""
 
-msgctxt "#30519"
-msgid "Popular"
-msgstr ""
-
 msgctxt "#30520"
 msgid "Search"
 msgstr ""
@@ -487,7 +459,7 @@ msgstr ""
 ############### Site Plugins ###############
 
 msgctxt "#30700"
-msgid "Aniworld"
+msgid "AniWorld"
 msgstr ""
 
 msgctxt "#30702"
@@ -495,11 +467,11 @@ msgid "FilmPalast"
 msgstr ""
 
 msgctxt "#30703"
-msgid "Burning Series"
+msgid "BurningSeries"
 msgstr ""
 
 msgctxt "#30704"
-msgid "HD-Filme"
+msgid "HD Filme"
 msgstr ""
 
 msgctxt "#30705"
@@ -534,15 +506,15 @@ msgctxt "#30725"
 msgid "Streamcloud"
 msgstr ""
 
+msgctxt "#30727"
+msgid "API Site"
+msgstr ""
+
 msgctxt "#30728"
 msgid "Moflix-Stream"
 msgstr ""
 
 ############### Genre ###############
-
-msgctxt "#30813"
-msgid "New"
-msgstr ""
 
 msgctxt "#30814"
 msgid "A-Z"
@@ -581,7 +553,11 @@ msgid "CloudFlare protection active"
 msgstr ""
 
 msgctxt "#30835"
-msgid "TMDB API Key (optional)"
+msgid "TMDB API Key"
+msgstr ""
+
+msgctxt "#30836"
+msgid "No TMDB API Key – please enter one in the settings"
 msgstr ""
 
 msgctxt "#30838"
@@ -601,7 +577,7 @@ msgid "Vavoo TV - No Channels Found"
 msgstr ""
 
 msgctxt "#30852"
-msgid "Channels for %s not loaded.\nTry again in a moment."
+msgid "Channels for %s not loaded.\nTry again later."
 msgstr ""
 
 msgctxt "#30853"
@@ -862,4 +838,32 @@ msgstr ""
 
 msgctxt "#30921"
 msgid "Hoster not responding right now"
+msgstr ""
+
+msgctxt "#30922"
+msgid "No secure connection to"
+msgstr ""
+
+msgctxt "#30923"
+msgid "SSL certificate error"
+msgstr ""
+
+msgctxt "#30924"
+msgid "Verify SSL certificates"
+msgstr ""
+
+msgctxt "#30925"
+msgid "Unknown"
+msgstr ""
+
+msgctxt "#30926"
+msgid "Charts"
+msgstr ""
+
+msgctxt "#30927"
+msgid "Flixitv"
+msgstr ""
+
+msgctxt "#30928"
+msgid "All Content"
 msgstr ""

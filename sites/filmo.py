@@ -1,25 +1,10 @@
 # -*- coding: utf-8 -*-
 # Python 3
-# ------------------------------------------------------------------------------
-# filmo — reine Filmseite, Laravel-App mit serverseitig gerendertem Katalog.
-#
-# BESONDERHEIT: der Hosterlink steht NICHT im HTML. Auf der Detailseite liegt je
-# Sprache eine provider-row mit Chips, die einen laravel-verschluesselten Payload
-# im Attribut data-p tragen. Der echte Link entsteht erst in drei Schritten:
-#
-#   1. Detailseite laden  -> CSRF-Token (<meta name="csrf-token">) + Session-Cookie
-#   2. POST /n mit p=<data-p>, Header X-CSRF-TOKEN + X-Requested-With
-#                         -> {"x": "<Einmal-Token>"}
-#   3. GET /n/<Token>     -> Redirect auf die VOE-Embed-Adresse (/e/<id>?default_audio_language=xx)
-#
-# Schritt 2 und 3 laufen erst beim Abspielen (getHosterUrl), nicht beim Auflisten —
-# sonst wuerde jede Hosterliste ein Dutzend Requests ausloesen.
-#
-# SPRACHE: die Zuordnung laeuft ueber die FLAGGENKLASSE (fi fi-de), NICHT ueber das
-# Textlabel. Bei selteneren Sprachen faellt die Seite auf einen Dreibuchstaben-Code
-# zurueck — Japanisch zeigt "JPN" statt "Japanisch". Die Flagge bleibt stabil.
-# ------------------------------------------------------------------------------
+# filmo — reine Filmseite (Laravel, Katalog serverseitig gerendert). Der Hosterlink steht NICHT im HTML: je
+# Sprache traegt ein Chip einen verschluesselten Payload (data-p), eingeloest erst beim Abspielen: CSRF-Token
+# der Detailseite, POST /n -> Einmal-Token, GET /n/<Token> -> VOE. Sprache ueber die FLAGGENKLASSE, nicht das Label.
 
+import concurrent.futures
 import json
 import re
 from urllib.parse import quote_plus
@@ -38,13 +23,17 @@ SITE_IDENTIFIER = 'filmo'
 SITE_NAME = 'Filmo'
 SITE_ICON = 'filmo.png'
 
-# Label des Hero-Sliders auf der Startseite. Der Slider selbst traegt im HTML keinen
-# Namen; seine Karten fuehren die Marker "NEU DIESE WOCHE" und "JETZT TRENDING"
-# (gemessen 2026-09-24: je 3 Karten, 5 ohne Marker) — kein Kartenlabel passt fuer
-# die ganze Reihe, das Label fasst die beiden zusammen (so gewaehlt am 24.09.2026).
+# Label des Hero-Sliders der Startseite: der Slider traegt keinen Namen, seine Karten die Marker "NEU DIESE WOCHE"
+# und "JETZT TRENDING" — das Label fasst beide zusammen.
 HERO_TITLE = 'Neu & Trending'
 
+if cConfig().getSetting('global_search_' + SITE_IDENTIFIER) == 'false':
+    SITE_GLOBAL_SEARCH = False
+    logger.info('-> [SitePlugin]: globalSearch for %s is deactivated.' % SITE_NAME)
+
 DOMAIN = cConfig().getSetting('plugin_' + SITE_IDENTIFIER + '.domain', 'filmo.to')
+STATUS = cConfig().getSetting('plugin_' + SITE_IDENTIFIER + '_status')
+ACTIVE = cConfig().getSetting('plugin_' + SITE_IDENTIFIER)
 URL_MAIN = 'https://' + DOMAIN
 URL_MOVIES = URL_MAIN + '/movies'
 URL_POPULAR = URL_MAIN + '/popular'
@@ -64,59 +53,38 @@ LANG_FLAGS = {
     'jp': ('(JPN)', '3'),
 }
 
-# Die Seite nutzt DREI verschiedene Kartenlayouts, je nach Bereich:
-#   Listen (/movies, /genres, /letters) -> Titel im alt-Attribut des Posters
-#   /popular                            -> Titel in popular-spotlight-card__title
-#   /search                             -> Titel in movie-poster-grid-card__title,
-#                                          dazu Spotlight-Karten wie /popular
-#                                          (14.10.2026 bei "star wars": 12 + 8)
-# Statt drei Gesamtmuster wird deshalb je Karte gesucht: erst am Link auftrennen,
-# dann im Kartenstueck der Reihe nach die drei Titelquellen probieren. Das ist
-# robuster als ein Muster, das alle Layouts gleichzeitig treffen muss — und es
-# verschluckt keine Treffer, wenn auf einer Seite mehrere Layouts vorkommen.
+# DREI Kartenlayouts: Listen (Titel im alt des Posters), /popular (popular-spotlight-card__title), /search
+# (movie-poster-grid-card__title und Spotlight-Karten). Deshalb je Karte: am Link auftrennen, dann die drei
+# Titelquellen der Reihe nach — verschluckt keine Treffer, wenn auf einer Seite mehrere Layouts vorkommen.
 _RE_CARD_SPLIT = re.compile(r'<a[^>]+href="https://%s/movies/([a-z0-9\-]+)"' % re.escape(DOMAIN))
 _RE_TITLE_SOURCES = (
+    # Hero-Slider (Neu & Trending): der Titel steht im Link selbst, direkt am Anfang des Kartenstuecks
+    re.compile(r'\A[^>]*>\s*<div class="ft-packshot">\s*<span>\s*([^<]+?)\s*</span>'),
     re.compile(r'spotlight-card__title[^>]*>\s*([^<]+?)\s*<'),
     re.compile(r'grid-card__title[^>]*>\s*([^<]+?)\s*<'),
     re.compile(r'<img[^>]+alt="([^"]+)"'),
 )
-# BEWUSST KEIN Freitext-Fallback: die Karten des Hero-Sliders ueberlappen sich im
-# Markup — jeder Film kommt zweimal vor (Bild- und Button-Link), und der zweite
-# Block enthaelt bereits den Titel des NAECHSTEN Films. Ein Textknoten-Fallback
-# haengte damit falsche Titel an Filme ("Hoppers" bekam "Jetzt geniessen"), was
-# schlimmer ist als ein fehlender Eintrag, weil es niemandem auffaellt. Karten
-# ohne erkennbaren Titel bekommen stattdessen den Slug — immer der richtige Film.
+# BEWUSST KEIN Freitext-Fallback: die Karten des Hero-Sliders ueberlappen sich (jeder Film zweimal, der zweite
+# Block traegt schon den Titel des NAECHSTEN) — ein Textknoten-Fallback haengte unbemerkt falsche Titel an. Karten
+# ohne erkennbaren Titel bekommen den Slug: immer der richtige Film.
 _RE_THUMB = re.compile(r'<img[^>]+src="([^"]+)"')
-# Poster auf der Detailseite. Der Hero-Slider der Startseite liefert naemlich
-# Breitbilder (/img/hero/, /img/backdrop/), transparente Logos (/img/logo/) oder
-# gar nichts — als Cover in einer Liste sieht das kaputt aus. Nur fuer diese
-# Faelle wird die Detailseite nachgeladen; die normalen Listen bringen ihr
-# Poster (/img/poster/) selbst mit und bleiben unangetastet.
+# Poster von der Detailseite fuer Karten ohne Poster: Hero-Slider, Breitbild-Reihen und die Spotlight-Treffer der
+# Suche zeigen nur ein Breitbild, ein Logo oder nichts. Die uebrigen Listen bringen ihr Poster (/img/poster/) mit.
 _RE_DETAIL_POSTER = re.compile(r'(https://%s/img/poster/[a-z0-9\-]+/[^"\s?]+)' % re.escape(DOMAIN))
 _POSTER_OK = '/img/poster/'
-# Der Sammlungsname steht in einer eigenen Klasse und liegt 1.400 bis 2.400 Zeichen
-# hinter dem Link (gemessen 14.10.2026) — dazwischen stehen die Poster-Vorschauen
-# der Sammlung.
+_POSTER_LIST = '/img/poster/poster-grid/'    # die Groesse, in der die Listen ihre Poster fuehren (siehe _fetchPoster)
+# Der Sammlungsname steht in einer eigenen Klasse, weit hinter dem Link (dazwischen die Poster-Vorschauen).
 _RE_COLLECTION_TITLE = re.compile(r'collection-index-card__title[^>]*>\s*([^<]+?)\s*<')
 # Reihenkopf der Start- und Beliebt-Seite: der Titel steht im h3, direkt gefolgt
 # vom "Mehr anzeigen"-Link auf die zugehoerige Collection bzw. das Genre.
 _RE_ROW_HEAD = re.compile(
     r'<h3[^>]*>\s*([^<]{2,60}?)\s*<a[^>]+href="https://%s/((?:collections|genres)/[a-z0-9\-]+)"' % re.escape(DOMAIN))
-# Reihen ohne "Mehr anzeigen" (Highlights, Spotlight, Blockbuster & Kinostarts …)
-# haben keine eigene Zielseite. Getrennt wird deshalb NICHT am Container — den
-# gibt es in mehreren Varianten (video-row, popular-featured-row,
-# popular-backdrop-grid-section …) — sondern an der Ueberschrift selbst. Alles
-# bis zur naechsten Ueberschrift gehoert zur Reihe.
-# NUR die Reihenkoepfe: die tragen class="mb-0" (teils zusaetzlich eine id),
-# waehrend die Ueberschriften INNERHALB der Kacheln headline__marker heissen.
-# Ohne diese Einschraenkung wuerde an jeder Kachel getrennt und die Bloecke
-# waeren zu klein, um Filme zu enthalten.
+# Reihen ohne "Mehr anzeigen" haben keine Zielseite: getrennt wird an der Ueberschrift, nicht am Container (den
+# gibt es in mehreren Varianten); alles bis zur naechsten gehoert zur Reihe. NUR Reihenkoepfe (class="mb-0"), die
+# Kachel-Ueberschriften heissen headline__marker — sonst waeren die Bloecke zu klein fuer Filme.
 _RE_ROW_SPLIT = re.compile(r'<h3[^>]*class="mb-0"[^>]*>\s*([^<]{2,60}?)\s*<')
-# Genre-Links der Seite: der Name steht in einem <span> IM Link (Navigation:
-# navbar-truncate-text, Uebersicht: typography-root), der Slug im href. Bis
-# zum 10.09.2026 griff das Muster den Text direkt hinter dem Link ab, fand nichts
-# und fiel auf den englischen Slug zurueck („War“, „Romance“ statt Kriegsfilm,
-# Liebesfilm). Die Uebersicht traegt alle 19 Genres, die Navigation nur 16.
+# Genre-Links: der Name steht in einem <span> IM Link (Navigation: navbar-truncate-text, Uebersicht:
+# typography-root), der Slug im href. Die Uebersicht traegt alle Genres, die Navigation nicht.
 _RE_GENRE = re.compile(r'<a[^>]+href="https://%s/genres/([a-z0-9\-]+)"[^>]*>\s*<span[^>]*>\s*([^<]{2,40}?)\s*</span>' % re.escape(DOMAIN))
 # Nur die Karten der Uebersicht, nicht die Reihen-Links aus Kopf- und Fussbereich —
 # sonst wandern "Mehr anzeigen"-Ziele als Doubletten in die Liste.
@@ -124,10 +92,8 @@ _RE_COLLECTION_SPLIT = re.compile(
     r'<a[^>]+class="collection-index-card[^"]*"[^>]+href="https://%s/collections/([a-z0-9\-]+)"' % re.escape(DOMAIN))
 _RE_PAGE = re.compile(r'[?&]page=(\d+)')
 
-# Nicht jeder Hoster wird per Redirect erreicht: manche (z.B. Byse) liefern
-# stattdessen eine Zwischenseite mit dem externen Link darin (am 14.10.2026:
-# „Dieses Video wird auf einer externen Seite gehostet."). Das Muster greift
-# jeden href, der NICHT auf die eigene Domain zeigt.
+# Nicht jeder Hoster wird per Redirect erreicht: manche (z.B. Byse) liefern eine Zwischenseite mit dem externen
+# Link. Das Muster greift jeden href, der NICHT auf die eigene Domain zeigt.
 _RE_EXTERN = re.compile(r'href="(https?://(?!(?:www\.)?%s)[^"]+)"' % re.escape(DOMAIN))
 _RE_CSRF = re.compile(r'<meta name="csrf-token" content="([^"]+)"')
 # Eine provider-row je Sprache; der Split traegt die Zeilen auseinander.
@@ -142,7 +108,6 @@ _RE_CHIP = re.compile(
     r'(.*?)(?=data-p="|</div></div>|$)', re.DOTALL)
 _RE_CHIP_TAG = re.compile(r'provider-chip__metadata-tag"[^>]*>\s*([^<]{1,12}?)\s*<')
 _RE_RES = re.compile(r'^(\d{3,4})p?$', re.I)
-_RE_YEAR = re.compile(r'(\d{4})')
 
 
 def load():
@@ -150,22 +115,16 @@ def load():
     # Beim Betreten des Hauptmenues den gemerkten Suchbegriff verwerfen, sonst
     # wuerde die Suche beim naechsten Aufruf wortlos das alte Ergebnis zeigen.
     xbmcgui.Window(10000).clearProperty('xstream.%s.lastSearchText' % SITE_IDENTIFIER)
-    # WICHTIG: fuer JEDEN Eintrag ein frischer ParameterHandler. Wird einer
-    # wiederverwendet, erben die spaeteren Eintraege die zuletzt gesetzte sUrl —
-    # der Kollektionen-Eintrag bekam so die Film-URL und lud /movies statt
-    # /collections, wo es keine Sammlungskarten gibt: die Liste blieb leer.
+    # Fuer JEDEN Eintrag ein frischer ParameterHandler: ein wiederverwendeter vererbt die zuletzt gesetzte sUrl
+    # (der Kollektionen-Eintrag luede sonst /movies statt /collections, die Liste bliebe leer).
     params = ParameterHandler()
     params.setParam('sUrl', URL_MAIN)
     cGui().addFolder(cGuiElement(cConfig().getLocalizedString(30881), SITE_IDENTIFIER, 'showRows'), params)  # Startseite
 
     params = ParameterHandler()
     params.setParam('sUrl', URL_MOVIES)
-    # Die drei oberen Menuepunkte heissen wie die Navigation der Website selbst und
-    # stehen in deren Reihenfolge: "Startseite", "Filme", "Beliebt" (im Markup als
-    # navbar-truncate-text). Bezeichnungen aus unserem String-Katalog, die dort
-    # nirgends stehen, waeren irrefuehrend — der Nutzer soll wiedererkennen, was er
-    # im Browser sieht. Die Liste vor der Rangliste ist zugleich das Menue-Muster
-    # aller Sites (Filme, dann Beliebt/Top/IMDb).
+    # Die drei oberen Menuepunkte heissen wie die Navigation der Website ("Startseite", "Filme", "Beliebt") und
+    # stehen in deren Reihenfolge — der Nutzer soll wiedererkennen, was er im Browser sieht.
     cGui().addFolder(cGuiElement(cConfig().getLocalizedString(30502), SITE_IDENTIFIER, 'showEntries'), params)
 
     params = ParameterHandler()
@@ -181,25 +140,18 @@ def load():
 
 
 def _request(sUrl, ignoreErrors=False, caching=True):
-    """Seite holen (caching=False fuer die Hosterliste: Hoster kommen immer frisch, wie auf jeder Seite — seit dem 05.11.2026 auch hier). Die Seite ist mehrsprachig und richtet sich nach der Accept-Language;
-    Deutsch kommt ueber die Zeile des Browser-Profils (de vorn; gemessen 31.10.2026: html
-    lang="de", mit einer englischen Zeile lang="en"). Die eigene Zeile bis zum 31.10.2026
-    (de-DE,de;q=0.9) widersprach dem Firefox-Kopfsatz.
-    Zeilenumbrueche entfernt schon der requestHandler (removeNewLines ist dort Default) —
-    deshalb kommen die Regexes ohne DOTALL ueber Tag-Grenzen, Hausstil wie in den uebrigen
-    Site-Files."""
+    """Seite holen (caching=False fuer die Hosterliste: Hoster kommen immer frisch). Deutsch kommt ueber die
+    Accept-Language-Zeile des Browser-Profils (de vorn). Zeilenumbrueche entfernt schon der requestHandler, deshalb
+    kommen die Regexes ohne DOTALL ueber Tag-Grenzen.
+    """
     oRequest = cRequestHandler(sUrl, caching=caching, ignoreErrors=ignoreErrors)
     return oRequest.request()
 
 
 def showRows():
-    """Reihen einer Uebersichtsseite als Ordner — Vorbild netzkino.showStart().
-
-    Start- und Beliebt-Seite bestehen aus Reihen ("Kinder- und Familienfilme",
-    "Entdecken: Beliebte Filme" …), die jeweils per "Mehr anzeigen" auf eine
-    Collection oder ein Genre zeigen. Statt die Filme aller Reihen in einen Topf
-    zu werfen, wird hier die Gliederung der Seite uebernommen — sie ist
-    dynamisch, es wird nichts fest verdrahtet.
+    """Reihen einer Uebersichtsseite als Ordner (wie netzkino.showStart): Start- und Beliebt-Seite bestehen aus
+    Reihen, die per "Mehr anzeigen" auf eine Collection oder ein Genre zeigen — die Gliederung der Seite wird
+    uebernommen, dynamisch, nichts fest verdrahtet.
     """
     oGui = cGui()
     params = ParameterHandler()
@@ -209,10 +161,8 @@ def showRows():
     seen = set()
     seenTitles = set()
 
-    # 0) Der Hero-Slider ganz oben. Er hat auf der Website kein eigenes Label, nur
-    #    wechselnde Marker an einzelnen Karten — deshalb kommt die Bezeichnung aus
-    #    HERO_TITLE (Begruendung dort). Die Filme selbst liegen im Bereich VOR der
-    #    ersten Reihenueberschrift.
+    # 0) Der Hero-Slider ganz oben: kein eigenes Label auf der Website (HERO_TITLE); die Filme liegen im Bereich
+    # VOR der ersten Reihenueberschrift.
     mFirstRow = _RE_ROW_SPLIT.search(sHtmlContent)
     if mFirstRow and _RE_CARD_SPLIT.search(sHtmlContent[:mFirstRow.start()]):
         sHero = HERO_TITLE
@@ -221,7 +171,6 @@ def showRows():
         params = ParameterHandler()
         params.setParam('sUrl', entryUrl)
         params.setParam('sRow', '__hero__')
-        params.setParam('bPoster', '1')     # Cover von den Detailseiten holen
         oGui.addFolder(cGuiElement(sHero, SITE_IDENTIFIER, 'showEntries'), params)
 
     # 1) Reihen MIT Zielseite -> Ordner, der die Zielseite laedt
@@ -276,8 +225,7 @@ def showGenres():
 
 
 def showCollections():
-    """Sammlungs-Uebersicht. Paginiert wie die Filmlisten — es sind ueber 190
-    Sammlungen auf mehreren Seiten (02.09.2026: fuenf), nicht die 48 der ersten Seite."""
+    """Sammlungs-Uebersicht, paginiert wie die Filmlisten (die Sammlungen stehen auf mehreren Seiten)."""
     oGui = cGui()
     params = ParameterHandler()
     entryUrl = params.getValue('sUrl') or ''
@@ -306,11 +254,9 @@ def showCollections():
 
 
 def showLetters():
-    """A-Z-Index ueber 0-9 und a bis z. Die Seite fuehrt dazu 'all' (so viele Filme
-    wie /movies, 7.194) und 'other' (beschriftet „#"); die geprueften 'other'-Titel
-    stehen auch unter ihren Buchstaben. Die Buchstabenseiten fuehren nicht nur Titel
-    mit diesem Anfangsbuchstaben (unter „Q" etwa „Fünfzehn Tage sind für immer" und
-    „Someone Like You") — so liefert es die Seite selbst (alles gemessen 14.10.2026)."""
+    """A-Z-Index ueber 0-9 und a bis z ('all' = wie /movies, 'other' = „#" stehen auch unter ihren Buchstaben).
+    Die Buchstabenseiten fuehren auch Titel mit anderem Anfangsbuchstaben — so liefert es die Seite selbst.
+    """
     oGui = cGui()
     params = ParameterHandler()
     for sLetter in ['0-9'] + [chr(c) for c in range(ord('a'), ord('z') + 1)]:
@@ -329,9 +275,6 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
     sHtmlContent = _request(entryUrl, ignoreErrors=(sGui is not False))
     # Kommt der Aufruf aus einer Reihe ohne eigene Zielseite, wird nur deren
     # Block ausgewertet — siehe showRows().
-    bPoster = params.getValue('bPoster') == '1'
-    if bPoster:
-        params.setParam('bPoster', '')
     sRow = params.getValue('sRow')
     if sRow == '__hero__':
         # Alles vor der ersten Reihenueberschrift ist der Hero-Slider.
@@ -348,32 +291,37 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
                 break
         params.setParam('sRow', '')
     aResult = _parseCards(sHtmlContent)
+    # Suche: die Seite nimmt den Apostroph zeichengenau, und ihre Titel tragen beide Formen — die zweite Form
+    # wird dazugefragt, ihre Karten laufen unten durch dieselbe Entdopplung (Slug); geblaettert wird ueber die erste.
+    for sForm in (cParser.apostropheForms(sSearchText)[1:] if sSearchText else []):
+        aResult = aResult + _parseCards(_request(URL_SEARCH % quote_plus(sForm), ignoreErrors=True) or '')
     if not aResult:
         if not sGui:
             oGui.showInfo()
         return
 
+    # Karten ohne Poster holen es parallel von der Detailseite: das Cover steht in der Adresse, Kodi fuehrt den
+    # Gesehen-Haken je Adresse.
+    aOhnePoster = sorted({sSlug for sSlug, sThumb, sName in aResult if _POSTER_OK not in sThumb})
+    dPoster = {}
+    if aOhnePoster:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(10, len(aOhnePoster))) as oPool:
+            dPoster = dict(zip(aOhnePoster, oPool.map(_fetchPoster, aOhnePoster)))
     total = len(aResult)
     seen = set()
     for sSlug, sThumb, sName in aResult:
-        # Entdoppelt wird NUR ueber den Slug. Ein zusaetzlicher Titel-Abgleich
-        # klang naheliegend (der Hero-Slider fuehrt jede Karte zweimal), warf in
-        # den normalen Listen aber echte Filme mit aehnlichem Titel weg — dort
-        # standen dann 39 statt 42 Eintraege auf einer Seite.
+        # Entdoppelt wird NUR ueber den Slug: ein Titel-Abgleich (der Hero-Slider fuehrt jede Karte zweimal) wuerfe
+        # in den normalen Listen echte Filme mit aehnlichem Titel weg.
         sKey = sSlug.strip('/').lower()
         if sKey in seen:
             continue
         seen.add(sKey)
         sName = cUtil.unescape(sName.strip())
-        # BEWUSST KEIN Titelfilter (cParser.searchTitle) bei der Suche: filmo sucht
-        # serverseitig ueber Original- und Alternativtitel und findet zu
-        # "star wars" auch "Krieg der Sterne". Ein Abgleich mit dem Suchwort
-        # wuerde genau diese Treffer wieder wegwerfen — gemessen 14.10.2026: 15
-        # statt 20, weg waeren u.a. "Krieg der Sterne", "Das Imperium schlägt
-        # zurück" und "Die Rückkehr der Jedi-Ritter".
-        # Dieselbe Lehre wie bei animetoast.
-        if bPoster and _POSTER_OK not in sThumb:
-            sThumb = _fetchPoster(sSlug) or sThumb
+        # BEWUSST KEIN Titelfilter bei der Suche: filmo sucht serverseitig auch ueber Original- und
+        # Alternativtitel ("star wars" findet "Krieg der Sterne") — ein Abgleich mit dem Suchwort
+        # wuerfe genau diese Treffer weg. Wie bei animetoast.
+        if _POSTER_OK not in sThumb:
+            sThumb = dPoster.get(sSlug) or sThumb
         oGuiElement = cGuiElement(sName, SITE_IDENTIFIER, 'showHosters')
         oGuiElement.setMediaType('movie')
         oGuiElement.setThumbnail(sThumb)
@@ -389,31 +337,27 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
 
 
 def _cleanThumb(sUrl):
-    """Query aus der Bild-URL entfernen.
-
-    filmo haengt an jedes Bild ein `?format=webp`. Diese URL wandert als
-    Parameter in die plugin://-Adresse — und das Fragezeichen samt & zerreisst
-    dort die Parameterliste, sodass Kodi den Rest falsch liest und der Titel
-    nicht mehr abspielbar ist. Ohne die Query liefert der Server dasselbe Bild
-    in gleicher Groesse, also faellt sie ersatzlos weg.
+    """Query aus der Bild-URL entfernen: das `?format=webp` zerreisst als Parameter die plugin://-Adresse
+    (Kodi liest den Rest falsch, der Titel spielt nicht); ohne Query liefert der Server dasselbe Bild.
     """
     return sUrl.split('?')[0] if sUrl else sUrl
 
 
 def _fetchPoster(sSlug):
-    """Poster von der Detailseite. Nur fuer Karten ohne brauchbares Bild."""
+    """Poster von der Detailseite, nur fuer Karten ohne brauchbares Bild. Zurueck kommt die Groesse der Listen
+    (/img/poster/poster-grid/<Kennung>, dieselbe Kennung): das Poster steht in der Adresse des Eintrags, und Kodi
+    fuehrt Gesehen-Haken und Fortsetzen-Punkt je Adresse.
+    """
     try:
         m = _RE_DETAIL_POSTER.search(_request('%s/%s' % (URL_MOVIES, sSlug), ignoreErrors=True))
-        return _cleanThumb(m.group(1)) if m else ''
+        return re.sub(r'/img/poster/[a-z0-9\-]+/', _POSTER_LIST, _cleanThumb(m.group(1)), count=1) if m else ''
     except Exception:
         return ''   # ein fehlendes Cover darf die Liste nicht kippen
 
 
 def _parseCards(sHtmlContent):
-    """Filmkarten einer Listenseite als (slug, thumb, name).
-
-    Getrennt wird am Link zur Detailseite; alles bis zum naechsten Link gilt als
-    eine Karte. Der Titel kommt aus der ersten Quelle, die etwas liefert.
+    """Filmkarten einer Listenseite als (slug, thumb, name): getrennt wird am Link zur Detailseite, der Titel kommt
+    aus der ersten Quelle, die etwas liefert.
     """
     aCards = []
     aParts = _RE_CARD_SPLIT.split(sHtmlContent)
@@ -429,19 +373,18 @@ def _parseCards(sHtmlContent):
         if not sName:
             sName = sSlug.replace('-', ' ').title()
         mThumb = _RE_THUMB.search(sChunk)
-        aCards.append((sSlug, _cleanThumb(mThumb.group(1)) if mThumb else '', sName))
+        # Dasselbe Poster fuehrt die Seite je Liste in einer anderen Groesse (poster-grid, tile): eine Groesse fuer alle,
+        # sonst truege derselbe Film je Liste eine andere Adresse (Kodi fuehrt den Gesehen-Haken je Adresse).
+        sThumb = re.sub(r'/img/poster/[a-z0-9\-]+/', _POSTER_LIST, _cleanThumb(mThumb.group(1)), count=1) if mThumb else ''
+        aCards.append((sSlug, sThumb, sName))
     return aCards
 
 
 def _addNextPage(oGui, params, entryUrl, sHtmlContent, sFunction='showEntries'):
-    """Naechste Seite ueber ?page=N.
-
-    Der Paginator der Seite ist GEKUERZT (1 2 3 ... 159 160) — er listet also
-    NICHT alle Seitenzahlen. Der Vergleich mit `max()` traegt trotzdem, weil die
-    Seite auf jeder Seite die LETZTE Nummer mitfuehrt; auf der letzten Seite
-    selbst faellt sie weg, damit endet der Weiter-Eintrag korrekt. Wer das
-    Muster anfasst, darf sich also nicht darauf verlassen, dass alle Zahlen im
-    Markup stehen — nur die hoechste muss drin sein."""
+    """Naechste Seite ueber ?page=N. Der Paginator ist GEKUERZT (1 2 3 ... 159 160), fuehrt aber auf jeder Seite
+    die LETZTE Nummer mit — `max()` traegt also; auf der letzten Seite faellt sie weg. Wer das Muster anfasst: nur die
+    hoechste Zahl muss im Markup stehen, nicht alle.
+    """
     aPages = [int(p) for p in _RE_PAGE.findall(sHtmlContent)]
     if not aPages:
         return
@@ -458,11 +401,8 @@ def _addNextPage(oGui, params, entryUrl, sHtmlContent, sFunction='showEntries'):
 
 
 def showHosters():
-    """Sprachzeilen der Detailseite in Hoster-Dicts uebersetzen.
-
-    Aufgeloest wird hier NICHT — der Payload data-p wandert als 'link' mit und
-    wird erst in getHosterUrl eingeloest. Sonst kostete jede Hosterliste ein
-    Dutzend zusaetzliche Requests, von denen die meisten niemand braucht.
+    """Sprachzeilen der Detailseite in Hoster-Dicts uebersetzen. Aufgeloest wird hier NICHT: der Payload data-p
+    wandert als 'link' mit und wird erst in getHosterUrl eingeloest (sonst je Hosterliste ein Dutzend Requests).
     """
     params = ParameterHandler()
     entryUrl = params.getValue('entryUrl')
@@ -478,10 +418,8 @@ def showHosters():
         if not sLabel:
             # Unbekannte Sprache: den Klartext der Seite nehmen (JPN, POR, KOR …)
             sLabel = '(%s)' % mLang.group(1).strip() if mLang else ''
-        # Filter nach der Spracheinstellung. Was keiner Sprache zugeordnet ist,
-        # erscheint ausschliesslich unter "Alle" — gleiche Regel wie bei
-        # serienstream und burningseries: das Sprachmerkmal der Seite entscheidet
-        # (hier die Flagge, siehe Kopf).
+        # Filter nach der Spracheinstellung: was keiner Sprache zugeordnet ist, erscheint nur unter "Alle"
+        # (wie serienstream und burningseries; das Sprachmerkmal ist hier die Flagge, siehe Kopf).
         if sPrefLang in ('1', '2', '3') and sLangPref != sPrefLang:
             continue
         for sPayload, sHosterName, sRest in _RE_CHIP.findall(sRow):
@@ -505,12 +443,13 @@ def showHosters():
                 'link': sPayload,
                 'name': sHosterName,
                 'displayedName': '%s [I]%s[/I]' % (sHosterName, sInfo) if sInfo else sHosterName,
-                'quality': sQuality or '720',
                 'resolveable': True,
                 # languageCode IMMER setzen (notfalls leer): hoster.py sortiert
                 # danach und wuerde bei gemischten Typen mit TypeError abbrechen.
                 'languageCode': sLabel or '',
             })
+            if sQuality:
+                hosters[-1]['quality'] = sQuality
 
     if hosters:
         hosters.append('getHosterUrl')
@@ -520,14 +459,9 @@ def showHosters():
 
 
 def getHosterUrl(sUrl=False):
-    """Verschluesselten Payload gegen den echten Hosterlink tauschen.
-
-    Der CSRF-Token gilt nur zusammen mit der Session, deshalb wird die
-    Detailseite unmittelbar davor nochmal geholt — der requestHandler haelt
-    den Cookie-Jar, der Token muss aus derselben Antwort stammen. Deshalb nie
-    aus dem Cache (bis zum 05.11.2026 kam die Seite daraus: nach Ablauf der
-    Sitzung — zwei Stunden — passte der alte Token nicht mehr zum neuen Cookie,
-    die Seite antwortete 419 und es gab keinen Stream).
+    """Verschluesselten Payload gegen den echten Hosterlink tauschen. Der CSRF-Token gilt nur zusammen mit der
+    Session: die Detailseite wird unmittelbar davor frisch geholt (nie aus dem Cache — ein alter Token passt nach
+    Ablauf der Sitzung nicht zum neuen Cookie, 419).
     """
     params = ParameterHandler()
     entryUrl = params.getValue('entryUrl')
@@ -538,10 +472,8 @@ def getHosterUrl(sUrl=False):
         logger.error('%s: kein CSRF-Token auf %s' % (SITE_NAME, entryUrl))
         return [{'streamUrl': '', 'resolved': False}]
 
-    # Der Payload MUSS ueber data= gehen, nicht ueber addParameters: der
-    # requestHandler wertet _aParameters ausschliesslich im GET-Zweig aus. Bei
-    # method='POST' ohne data bleibt der Body leer, urllib macht daraus ein GET
-    # und /n antwortet mit 405 Method Not Allowed.
+    # Der Payload MUSS ueber data= gehen: der requestHandler wertet _aParameters nur im GET-Zweig aus, ein POST
+    # ohne data wird zum GET und /n antwortet mit 405.
     oRequest = cRequestHandler(URL_MINT, caching=False, method='POST', data={'p': sUrl})
     oRequest.addHeaderEntry('X-CSRF-TOKEN', mToken.group(1))
     oRequest.addHeaderEntry('X-Requested-With', 'XMLHttpRequest')
@@ -558,12 +490,9 @@ def getHosterUrl(sUrl=False):
         logger.error('%s: kein Token in der Antwort' % SITE_NAME)
         return [{'streamUrl': '', 'resolved': False}]
 
-    # Der Token-Aufruf endet BEI DEN MEISTEN Hostern per Redirect beim Ziel —
-    # dann genuegt getRealUrl(). Ausnahme: Hoster wie Byse werden nicht
-    # weitergeleitet, sondern ueber eine Zwischenseite verlinkt (Text siehe
-    # _RE_EXTERN oben). Dort steht am Ende noch unsere eigene Domain, und der
-    # echte Link liegt im HTML.
-    # Deshalb wird die Antwort NICHT verworfen, sondern bei Bedarf ausgewertet.
+    # Der Token-Aufruf endet bei den meisten Hostern per Redirect beim Ziel (getRealUrl genuegt); Hoster wie Byse
+    # verlinkt die Seite ueber eine Zwischenseite (_RE_EXTERN) — dort steht noch unsere Domain, der echte Link im
+    # HTML. Deshalb wird die Antwort bei Bedarf ausgewertet.
     oFinal = cRequestHandler('%s/%s' % (URL_MINT, sMintToken), caching=False)
     oFinal.addHeaderEntry('Referer', entryUrl)
     sFinalHtml = oFinal.request()

@@ -10,35 +10,29 @@ from resources.lib.handler.requestHandler import cRequestHandler, REQUEST_ERRORS
 from resources.lib.config import cConfig
 from resources.lib.logger import logger
 from urllib.parse import quote_plus
-from resources.lib.tools import cParser, keyRejected
+from resources.lib.tools import cParser, infoDialog, keyRejected, keySwitch
 
 
 def _titleKey(sTitle):
-    """Vergleichsschluessel fuer die Trefferwahl der Titelsuche: Kleinschreibung, nur
-    Buchstaben und Ziffern. Schreibvarianten fallen so zusammen — "Dragon Ball Super: Broly"
-    (aniworld) und "Dragonball Super: Broly" (TMDB) haben denselben Schluessel. Gemessen
-    04.09.2026: der zeichengenaue Vergleich fand fuer die aniworld-Form keinen Treffer, und
-    TMDB reiht davor einen Kurzfilm mit 0 Stimmen ein — der wurde genommen, kein Trailer."""
+    """Vergleichsschluessel fuer die Trefferwahl der Titelsuche: Kleinschreibung, nur Buchstaben und Ziffern —
+    Schreibvarianten fallen zusammen ("Dragon Ball Super: Broly" und "Dragonball Super: Broly"), sonst gewaenne
+    ein Namensvetter in TMDB-Reihenfolge.
+    """
     return re.sub(r'[\W_]+', '', str(sTitle or '').lower())
 
 
 def _ohneLeereKlammer(sName):
-    """Suchbegriff ohne die Klammer, die vom herausgeloesten Jahr bleibt: der Titel eines Eintrags traegt das Jahr
-    der Seite („Testfilm (2020)", getTitle), die Namenssuche loescht nur die Ziffern — bis zum 02.11.2026 ging
-    „Testfilm ( )" an TMDB (TMDB fand den Film trotzdem, aber jede Form ein eigener Cache-Eintrag)."""
+    """Suchbegriff ohne die Klammer, die vom herausgeloesten Jahr bleibt: der Titel traegt das Jahr der Seite
+    („Testfilm (2020)", getTitle), die Namenssuche loescht nur die Ziffern — sonst ginge „Testfilm ( )" an TMDB.
+    """
     return re.sub(' +', ' ', re.sub(r'\(\s*\)', ' ', sName)).strip()
 
 
 def _pickByTitle(aResults, sName, sYear, aFields, sDateField):
-    """Treffer mit gleichem Titelschluessel waehlen. Mit Jahr gewinnt der erste Namenstreffer
-    (TMDB-Reihenfolge), dessen Datum hoechstens ZWEI Jahre abweicht — die Seiten fuehren oft das
-    deutsche Start- oder Produktionsjahr, ein bis zwei Jahre neben dem TMDB-Datum (gemessen
-    04.09.2026: bei ±2 keine andere Wahl als bei ±1 ueber 34 Listentitel, aber Namensvettern
-    bleiben auch bei zwei Jahren Drift richtig: "Dune" 1986 -> Der Wuestenplanet 1984). Erst ueber
-    den (deutschen) Titel, dann ueber den Originaltitel ("Giant" 1956 heisst hier "Giganten",
-    Original "Giant"). Ohne Jahrestreffer oder ohne Jahr der erste Namenstreffer in
-    TMDB-Reihenfolge, Titel vor Originaltitel — sonst gewinnt bei Namensvettern der aeltere Film
-    ("Giant" 2026 gegen 1956). '' ohne Treffer."""
+    """Treffer mit gleichem Titelschluessel waehlen: mit Jahr der erste Namenstreffer (TMDB-Reihenfolge), dessen
+    Datum hoechstens ZWEI Jahre abweicht (Seiten fuehren oft das deutsche Start- oder Produktionsjahr), erst ueber
+    Titel, dann Originaltitel; sonst der erste Namenstreffer, Titel vor Originaltitel. '' ohne Treffer.
+    """
     nameKey = _titleKey(sName)
     aHitsByField = [[m for m in aResults if _titleKey(m.get(sField)) == nameKey] for sField in aFields]
     if sYear:
@@ -52,38 +46,45 @@ def _pickByTitle(aResults, sName, sYear, aFields, sDateField):
             return aHits[0]
     return ''
 
-# Zentrale TMDB API Key Verwaltung — Reihenfolge = Probier-Reihenfolge.
-# _call() rotiert automatisch zum naechsten bei status_code 7 (Invalid) /
-# 10 (Suspended) / 25 (Rate-Limit) oder bei JSON-Parse-Fehler.
-#
-# User kann optional eigenen Key in den Settings hinterlegen
-# (tmdb_user_api_key). Wenn gesetzt, wird der User-Key zuerst probiert.
-# Bei leer/ungueltig fallen wir automatisch auf die Standard-Keys zurueck; lehnt TMDB den
-# eigenen Key ab, meldet das eine Einblendung, und er faellt fuer den Rest des Aufrufs raus
-# (_ownKeyRejected).
+# Zentrale TMDB-Schluesselverwaltung, Reihenfolge = Probier-Reihenfolge; _call() rotiert bei status_code 7/10/25
+# oder JSON-Fehler zum naechsten. Ein eigener Schluessel (tmdb_user_api_key) kommt zuerst, sonst die Standard-
+# Schluessel; lehnt TMDB den eigenen ab, kommt eine Einblendung und er faellt fuer den Aufruf raus (_ownKeyRejected).
 _TMDB_DEFAULT_KEYS = [
     '86dd18b04874d9c94afadde7993d94e3',  # primary
     '0b529d296545c2545a68db5cb903cd94',  # backup
 ]
+logger.secret(*_TMDB_DEFAULT_KEYS)    # eingebaute Schluessel stehen in keiner Logzeile im Klartext
 _user_tmdb_key = (cConfig().getSetting('tmdb_user_api_key') or '').strip()
 TMDB_API_KEYS = ([_user_tmdb_key] + _TMDB_DEFAULT_KEYS) if _user_tmdb_key else list(_TMDB_DEFAULT_KEYS)
 if not TMDB_API_KEYS:
-    # Gar kein Schluessel (Standard-Schluessel entfernt, keiner eingetragen): _call fragt TMDB dann
-    # nicht und liefert {} wie bei lauter abgelehnten Schluesseln — TMDB Info und Browser melden
-    # „Kein Eintrag", ein Trailer mit bekannter TMDB-ID kommt noch ueber KinoCheck, einer nur mit Titel
-    # nicht (die ID kommt aus der TMDB-Suche). Bis zum 01.11.2026 brach cTMDB() hier mit IndexError ab
-    # (Fehlerfenster bei TMDB Info und im Browser, am echten Code durchgespielt). Abgelaufene
-    # Standard-Schluessel trotzdem austauschen, nicht ersatzlos loeschen.
+    # Gar kein Schluessel (Standard-Schluessel entfernt, keiner eingetragen): _call fragt TMDB nicht und liefert {}
+    # wie bei lauter abgelehnten — TMDB Info und Browser melden „Kein Eintrag", Trailer mit TMDB-ID kommen noch ueber
+    # KinoCheck. Abgelaufene Standard-Schluessel trotzdem austauschen, nicht ersatzlos loeschen.
     logger.warning('TMDB: kein API Key (keine Standard-Schluessel, kein eigener in den Einstellungen)')
 
-# Schuetzt TMDB_API_KEYS beim Aussortieren: der TMDB-Vorlauf einer Liste hat bis zu 10 Threads
+# Schuetzt TMDB_API_KEYS gegen gleichzeitiges Aussortieren eines Schluessels.
 _keyLock = threading.Lock()
 
 
+def hasKey():
+    """Ein TMDB-Schluessel ist da (eigener oder Standard): der Schalter des TMDB-Browsers im Hauptmenue, wie BurningSeries
+    ohne 2Captcha-Schluessel (tools.keySwitch).
+    """
+    return keySwitch(''.join(TMDB_API_KEYS[:1]))[0]
+
+
+def keyMissing():
+    """Ohne Schluessel fragt keine TMDB-Funktion an: TMDB Info und der Browser (etwa aus einem Favoriten) sagen das, statt
+    „Kein Eintrag gefunden" zu melden. True, wenn keiner da ist.
+    """
+    if hasKey():
+        return False
+    infoDialog(cConfig().getLocalizedString(30836), heading='TMDB', icon='ERROR', time=10000)
+    return True
+
+
 def _keyName(sKey):
-    # Fuer das Log: WELCHER Schluessel, ohne ein Zeichen daraus — bis zum 01.11.2026 standen hier
-    # die ersten 8 Zeichen, beim eigenen Schluessel also ein Stueck davon (Logs gehen im Support an
-    # Fremde; 01.11.2026).
+    # Fuer das Log: WELCHER Schluessel, ohne ein Zeichen daraus (Logs gehen im Support an Fremde).
     if sKey == _user_tmdb_key:
         return 'eigener'
     if sKey in _TMDB_DEFAULT_KEYS:
@@ -92,12 +93,10 @@ def _keyName(sKey):
 
 
 def _ownKeyRejected(sKey):
-    """Lehnt TMDB den EIGENEN Schluessel ab (ungueltig oder gesperrt): Einblendung wie beim
-    2Captcha-Schluessel (tools.keyRejected), und der Schluessel faellt fuer den Rest des Aufrufs aus
-    TMDB_API_KEYS — sonst fragte jede weitere Abfrage zuerst ihn, kassierte eine Ablehnung und lief
-    erst dann ueber die Standard-Schluessel (so entschieden am 01.11.2026). Abgelehnte Standard-Schluessel
-    bleiben drin und nur im Log, die kann der Nutzer nicht tauschen; das Limit (429 bzw. Code 25)
-    ist kein Schluesselfehler und kommt hier nicht an."""
+    """Lehnt TMDB den EIGENEN Schluessel ab (ungueltig oder gesperrt): Einblendung wie beim 2Captcha-Schluessel
+    (tools.keyRejected), und er faellt fuer den Aufruf aus TMDB_API_KEYS (sonst fragte jede Abfrage zuerst ihn).
+    Abgelehnte Standard-Schluessel bleiben, nur im Log; das Limit (429, Code 25) ist kein Schluesselfehler.
+    """
     if not sKey or sKey != _user_tmdb_key:
         return
     with _keyLock:
@@ -106,30 +105,24 @@ def _ownKeyRejected(sKey):
     keyRejected('TMDB', 30917)
 
 
-# Bildgroessen fest — die Einstellungen "Groesse des Posters/der Fanart" sind seit dem 25.10.2026
-# ausgebaut (so entschieden), das hier sind ihre bisherigen Standardwerte. Gemessen 25.10.2026 an TMDB:
-# w342 = 342x513, w1280 = 1280x720; Folgenbilder und Fotos der Besetzung laufen ueber dieselbe
-# Posteradresse (TMDB liefert sie auch in w342). Der TMDB-Browser nimmt eigene Groessen.
+# Bildgroessen fest (die Einstellungen dazu sind ausgebaut, das sind ihre Standardwerte): w342 = 342x513, w1280 =
+# 1280x720; Folgenbilder und Fotos der Besetzung laufen ueber dieselbe Posteradresse. Der TMDB-Browser nimmt eigene.
 IMAGE_URL = 'https://image.tmdb.org/t/p/'
 POSTER_SIZE = 'w342'
 FANART_SIZE = 'w1280'
 
-# TMDB-Genre-ID "Dokumentarfilm" (genre/movie/list, gelesen 28.10.2026): die Filmsuche waehlt
-# zuerst unter Treffern mit Genre und ohne Doku. Eine ID bleibt fest, sie ist TMDBs Schluessel
-# (der TMDB-Browser filtert genauso ueber with_genres=<id>); die NAMEN kommen aus getGenreList.
+# TMDB-Genre-ID "Dokumentarfilm" (genre/movie/list): die Filmsuche waehlt zuerst unter Treffern mit Genre und
+# ohne Doku. Die ID bleibt fest, sie ist TMDBs Schluessel (wie with_genres=<id> im Browser); NAMEN aus getGenreList.
 _GENRE_DOKU = 99
 
 class cTMDB:
     URL = 'https://api.themoviedb.org/3/'
     URL_TRAILER = 'plugin://plugin.video.youtube/play/?video_id=%s'
-    # Fest Deutsch: die Einstellung "TMDB Sprache" ist seit dem 25.10.2026 ausgebaut (so entschieden).
-    # Ohne Sprache liefert TMDB Englisch (Beschreibung, Genres) — deshalb ein fester Wert
-    # statt einer leeren Einstellung. trailer.py sucht zusaetzlich Englisch ueber lang='en'.
+    # Fest Deutsch (die Einstellung "TMDB Sprache" ist ausgebaut): ohne Sprache liefert TMDB Englisch — deshalb ein
+    # fester Wert statt einer leeren Einstellung. trailer.py sucht zusaetzlich Englisch ueber lang='en'.
     TMDB_LANGUAGE = 'de'
-    # Listen von TMDB (Genres je Typ, Sprachnamen) je (Sprache, Abfrage), hoechstens einmal je
-    # Kodi-Aufruf geholt (_tmdbList): jeder Plugin-Aufruf ist ein frischer Interpreter, das
-    # Klassenattribut lebt also einen Klick. Der Lock, weil der TMDB-Vorlauf einer Liste bis zu
-    # 10 Threads hat — ohne ihn schickten bei leerem Cache alle dieselbe Abfrage los.
+    # Listen von TMDB (Genres je Typ, Sprachnamen) je (Sprache, Abfrage), hoechstens einmal je Kodi-Aufruf (_tmdbList,
+    # Klassenattribut = ein Klick); der Lock schuetzt sie gegen gleichzeitigen Zugriff.
     _lists = {}
     _listLock = threading.Lock()
 
@@ -189,8 +182,8 @@ class cTMDB:
 
     def search_movie_id(self, movie_id, append_to_response='append_to_response=trailers,credits'):
         result = self._call('movie/' + str(movie_id), append_to_response)
-        # Leer bleibt leer (Netzfehler, unbekannte ID): mit nur der ID darin galt die Antwort als
-        # Treffer, und das Fenster "TMDB Info" oeffnete ohne Inhalt statt zu melden (25.10.2026).
+        # Leer bleibt leer (Netzfehler, unbekannte ID): mit nur der ID darin galte die Antwort als Treffer, und
+        # "TMDB Info" oeffnete ohne Inhalt statt zu melden.
         if result:
             result['tmdb_id'] = movie_id
         return result
@@ -201,16 +194,17 @@ class cTMDB:
         # die Grossbuchstaben. Regeln in cParser, Weitere Quellen nutzt dieselben.
         name = cParser.stripTitleNotes(cParser.stripSeasonForms(name))
         name = name.lower()
+        # Format A („- Staffel N") und C („Staffel N"): Nummer mit [0-9] — mit [1-9] bliebe bei Staffel 10, 20, 30 …
+        # die 0 am Namen haengen („name0"), TMDB faende nichts
         if '- staffel' in name:
-            name = re.sub(r'\s-\s\wtaffel[^>]([1-9\-]+)', '', name)
+            name = re.sub(r'\s-\s\wtaffel[^>]([0-9\-]+)', '', name)
         elif re.search(r'-\s*\d+\s+staffel', name):
-            # Format B (z.B. Megakino): "show - 1 staffel" / "show - 12 staffel" — bis zum
-            # Zeilenende schneiden, nicht nur bis "staffel": hinter der Staffel steht oft noch
-            # das Jahr ("lanterns - 1 staffel (2026)"), und mit dem Anker am Zeilenende blieb
-            # "lanterns - 1 staffel ( )" stehen, TMDB fand nichts (02.10.2026, 5 megakino-Titel)
+            # Format B (z.B. Megakino): "show - 1 staffel" — bis zum Zeilenende schneiden, nicht nur bis
+            # "staffel": dahinter steht oft noch das Jahr ("lanterns - 1 staffel (2026)"), sonst bliebe "( )"
+            # stehen und TMDB faende nichts
             name = re.sub(r'\s*-\s*\d+\s+staffel\b.*$', '', name)
         elif 'staffel' in name:
-            name = re.sub(r'\s\wtaffel[^>]([1-9\-]+)', '', name)
+            name = re.sub(r'\s\wtaffel[^>]([0-9\-]+)', '', name)
         if year:
             name = re.sub(year, ' ', name) #Wenn das Jahr im Namen auftaucht dann das Jahr löschen
         term = quote_plus(_ohneLeereKlammer(name))
@@ -252,9 +246,8 @@ class cTMDB:
                 meta = self.search_tvshow_id(tmdb_id)
             elif name:
                 meta = self.search_tvshow_name(name, year, advanced=advanced)
-        # Ohne id ist es kein Treffer: die Namenssuche gibt bei 0 Treffern TMDBs rohe Antwort zurueck
-        # (page, results, total_pages, total_results) — die kam hier durch und stand mit "TMDB Infos
-        # laden" als vier Werte am Listeneintrag (25.10.2026). Leer bleibt leer, wie bei der ID-Suche.
+        # Ohne id ist es kein Treffer: die Namenssuche gibt bei 0 Treffern TMDBs rohe Antwort zurueck (page, results,
+        # total_pages, total_results) — die stuende sonst als vier Werte am Listeneintrag. Leer bleibt leer.
         if not meta or 'id' not in meta:
             return {}
         return self._format(meta, name, 'tv' if media_type == 'tvshow' else 'movie')
@@ -271,11 +264,9 @@ class cTMDB:
         return result
 
     def _call(self, action, append_to_response=''):
-        # Alle Keys probieren: aktueller zuerst, dann die anderen.
-        # Rotation greift bei HTTP 401 (ungueltiger/gesperrter Schluessel) und 429 (Limit),
-        # bei status_code 7/10/25 in einer 200er-Antwort oder wenn die Response kein
-        # parseable JSON liefert (z.B. eine HTML-Fehlerseite); jeder andere Netzfehler-Sentinel
-        # beendet den Aufruf, siehe unten.
+        # Alle Keys probieren, aktueller zuerst: Rotation bei HTTP 401 (ungueltig/gesperrt) und 429 (Limit), bei
+        # status_code 7/10/25 in einer 200er-Antwort oder ohne parseable JSON (HTML-Fehlerseite); jeder andere
+        # Netzfehler-Sentinel beendet den Aufruf, siehe unten.
         aKeys = list(TMDB_API_KEYS)   # Kopie wie in __init__
         if self.api_key not in aKeys:
             # Der eigene Schluessel wurde in diesem Aufruf abgelehnt und aussortiert (_ownKeyRejected)
@@ -287,24 +278,22 @@ class cTMDB:
             url = '%s%s?language=%s&api_key=%s' % (self.URL, action, self.lang, key)
             if append_to_response:
                 url += '&%s' % append_to_response
-            oRequestHandler = cRequestHandler(url, ignoreErrors=True)
+            # ssl_verify=True: die Adresse traegt den Schluessel, das Zertifikat wird deshalb auch dann
+            # geprueft, wenn die Einstellung „SSL Zertifikate pruefen" aus ist
+            oRequestHandler = cRequestHandler(url, ignoreErrors=True, ssl_verify=True)
             response = oRequestHandler.request()
             if response in REQUEST_ERRORS:
-                # Einen ungueltigen oder gesperrten Schluessel (TMDB-Code 7/10) meldet TMDB als
-                # HTTP 401, das Limit (Code 25) als 429 — beide kommen hier als Sentinel an, weil
-                # der requestHandler jeden HTTP-Fehler so zurueckgibt (gemessen 25.10.2026: Body
-                # {"status_code":7} hinter einem 401). Am Status erkannt, naechster Schluessel —
-                # sonst legte ein falscher eigener Schluessel TMDB lahm, und der Ersatzschluessel
-                # sprang bei einer Sperre des ersten nie ein.
+                # Einen ungueltigen oder gesperrten Schluessel (Code 7/10) meldet TMDB als HTTP 401, das Limit
+                # (Code 25) als 429 — beide kommen als Sentinel an (der requestHandler gibt jeden HTTP-Fehler so
+                # zurueck). Am Status erkannt, naechster Schluessel.
                 sStatus = str(oRequestHandler.getStatus())
                 if sStatus in ('401', '429'):
                     logger.warning('TMDB API Key %s abgelehnt (HTTP %s)' % (_keyName(key), sStatus))
                     if sStatus == '401':
                         _ownKeyRejected(key)   # nur der eigene Schluessel wird gemeldet und aussortiert
                     continue
-                # Timeout, Verbindung zu, Sperre: ein Netzfehler ist kein Schluesselproblem.
-                # Mit dem zweiten Schluessel lief dieselbe Anfrage in dasselbe Timeout —
-                # gemessen 21 s statt 10 fuer eine Antwort, die ohnehin leer bleibt.
+                # Timeout, Verbindung zu, Sperre: ein Netzfehler ist kein Schluesselproblem —
+                # mit dem zweiten Schluessel liefe dieselbe Anfrage in dasselbe Timeout.
                 logger.warning('TMDB: %s (%s)' % (response, action))
                 return {}
             try:
@@ -330,10 +319,10 @@ class cTMDB:
         return {}
 
     def _tmdbList(self, action, field=''):
-        """Eine Liste von TMDB — Eintraege als Dicts, aus dem Antwortfeld `field` oder (leer) der Antwort
-        selbst — hoechstens einmal je Kodi-Aufruf holen; leer, wenn TMDB nicht liefert (Logzeile), und
-        auch dieser Fehlschlag gilt fuer den Rest des Aufrufs (kein zweiter Versuch). Der requestHandler
-        cacht die Antwort selbst (cacheTime). Nutzer: getGenreList, getLanguage."""
+        """Eine Liste von TMDB (Eintraege als Dicts, aus dem Antwortfeld `field` oder der Antwort selbst), hoechstens
+        einmal je Kodi-Aufruf; leer, wenn TMDB nicht liefert (Logzeile), auch das gilt fuer den Rest des Aufrufs.
+        Der requestHandler cacht die Antwort selbst. Nutzer: getGenreList, getLanguage.
+        """
         key = (self.lang, action)
         with cTMDB._listLock:
             if key not in cTMDB._lists:
@@ -347,10 +336,9 @@ class cTMDB:
 
     def getGenreList(self, media_type):
         """Genre-Liste von TMDB fuer media_type 'movie' oder 'tv' — [{'id': .., 'name': ..}, ...] in der
-        Sprache dieser Instanz. Die EINE Quelle fuer Genre-Namen: das Genre-Menue des TMDB-Browsers und
-        getGenresFromIDs (TMDB-Infos der Listen) lesen hier. Bis zum 28.10.2026 stand fuer die Suchtreffer
-        eine feste Tabelle im Code, die bei einer Aenderung bei TMDB still veraltet waere, waehrend der
-        Browser schon live las."""
+        Sprache dieser Instanz. Die EINE Quelle fuer Genre-Namen: Genre-Menue des TMDB-Browsers und
+        getGenresFromIDs lesen hier.
+        """
         return self._tmdbList('genre/%s/list' % media_type, 'genres')
 
     def getGenresFromIDs(self, genresID, media_type):
@@ -360,67 +348,11 @@ class cTMDB:
         return [names[gid] for gid in genresID if names.get(gid)]
 
     def getLanguage(self, Language):
-        # Englischer Name zu TMDBs Sprachcode (original_language: ISO 639-1 plus TMDB-eigene wie cn)
-        # aus configuration/languages — der Liste, aus der die Codes der Treffer stammen (28.10.2026:
-        # 187 Codes; TMDB fuehrt die Namen nur englisch oder nativ, deshalb english_name). Bis zum
-        # 28.10.2026 eine feste Tabelle mit 43 Codes, andere Codes erschienen roh. Ohne Liste bleibt
-        # der Code wie bisher stehen.
+        # Englischer Name zu TMDBs Sprachcode (original_language: ISO 639-1 plus TMDB-eigene wie cn) aus
+        # configuration/languages, der Liste, aus der die Codes stammen (TMDB fuehrt die Namen nur englisch oder nativ,
+        # deshalb english_name). Ohne Liste bleibt der Code stehen.
         names = dict((x.get('iso_639_1'), x.get('english_name')) for x in self._tmdbList('configuration/languages'))
         return names.get(Language) or Language
-
-    def get_meta_episodes(self, media_type, name, tmdb_id='', season='', episode='', advanced='false'):
-        # Seit 14.10.2026 ueber _call wie jede andere TMDB-Abfrage: Sprache aus
-        # cTMDB (TMDB_LANGUAGE, fest Deutsch), Schluesselwechsel bei 7/10/25,
-        # Netzfehler-Sentinel wird geloggt und liefert {} — vorher ein eigener
-        # Abruf, dessen Sentinel still im json-except endete. Einziger Aufrufer
-        # guiElement.getMeta (TMDB-Infos je Folge, Einstellung TMDBMETA, Default aus).
-        if media_type != 'episode' or not (tmdb_id and season and episode):
-            return {}
-        meta = self._call('tv/%s/season/%s' % (tmdb_id, season))
-        for e in meta.get('episodes', []) or []:
-            if e.get('episode_number') == int(episode):
-                return self._format_episodes(e, name)
-        return {}
-
-    def _format_episodes(self, meta, name):
-        _meta = {}
-        if 'air_date' in meta and meta['air_date']:
-            _meta['aired'] = meta['air_date']
-        if 'episode_number' in meta and meta['episode_number']:
-            _meta['episode'] = meta['episode_number']
-        if 'name' in meta and meta['name']:
-            _meta['title'] = meta['name']
-        if 'overview' in meta and meta['overview']:
-            _meta['plot'] = meta['overview']
-        if 'production_code' in meta and meta['production_code']:
-            _meta['code'] = str(meta['production_code'])
-        if 'season_number' in meta and meta['season_number']:
-            _meta['season'] = meta['season_number']
-        if 'still_path' in meta and meta['still_path']:
-            _meta['cover_url'] = self.poster + meta['still_path']
-        if 'vote_average' in meta and meta['vote_average']:
-            _meta['rating'] = meta['vote_average']
-        if 'vote_count' in meta and meta['vote_count']:
-            _meta['votes'] = meta['vote_count']
-        if 'crew' in meta and meta['crew']:
-            _meta['writer'] = ''
-            _meta['director'] = ''
-
-            for crew in meta['crew']:
-                if crew['department'] == 'Directing':
-                    if _meta['director'] != '':
-                        _meta['director'] += ' / '
-                    _meta['director'] += '%s: %s' % (crew['job'], crew['name'])
-                elif crew['department'] == 'Writing':
-                    if _meta['writer'] != '':
-                        _meta['writer'] += ' / '
-                    _meta['writer'] += '%s: %s' % (crew['job'], crew['name'])
-        if 'guest_stars' in meta and meta['guest_stars']:
-            licast = []
-            for c in meta['guest_stars']:
-                licast.append((c['name'], c['character'], self.poster + str(c['profile_path'])))
-            _meta['cast'] = licast
-        return _meta
 
     def _format(self, meta, name, media_type):
         # media_type = TMDB-Typ 'movie' oder 'tv' (fuer die Genre-Liste, falls nur genre_ids da sind)
@@ -446,8 +378,8 @@ class cTMDB:
             _meta['premiered'] = meta['first_air_date']
         if 'premiered' in _meta and _meta['premiered'] and len(_meta['premiered']) == 10:
             _meta['year'] = int(_meta['premiered'][:4])
-        # Budget und Einnahmen roh (Dollar); die Anzeigeform baut das Info-Fenster nach der Oberflaechensprache
-        # (info.py, seit dem 03.11.2026 — vorher hier fest „160,000,000 $")
+        # Budget und Einnahmen roh (Dollar); die Anzeigeform baut das Info-Fenster
+        # nach der Oberflaechensprache (info.py)
         if 'budget' in meta and meta['budget']:
             _meta['budget'] = meta['budget']
         if 'revenue' in meta and meta['revenue']:
@@ -499,16 +431,16 @@ class cTMDB:
                 if len(crews) > 0:
                     _meta['credits'] = "{'cast': " + str(casts) + ", 'crew': " + str(crews) + "}"
                     for cast in casts:
-                        licast.append((cast['name'], cast['character'], self.poster + str(cast['profile_path']), str(cast['id'])))
+                        licast.append((cast['name'], cast['character'],
+                                       (self.poster + str(cast['profile_path'])) if cast.get('profile_path') else '',
+                                       str(cast['id'])))
                     _meta['cast'] = licast
                 else:
                     _meta['credits'] = "{'cast': " + str(casts) + '}'
             if len(crews) > 0:
-                # Nur Namen mit Kodis Trenner " / ": TMDB nennt die Jobs nur englisch, "Writer: Name"
-                # stand so im Fenster TMDB Info (30.10.2026). Regie = jeder mit Job Director (vorher
-                # blieb nur der letzte stehen), Drehbuch = die Abteilung Writing, eine Person mit zwei
-                # Drehbuch-Jobs (Screenplay und Story) einmal; Produzenten standen bis dahin mit im
-                # Drehbuch und sind raus.
+                # Nur Namen mit Kodis Trenner " / " (TMDB nennt die Jobs nur englisch). Regie = jeder mit Job Director,
+                # Drehbuch = die Abteilung Writing, eine Person mit zwei Drehbuch-Jobs (Screenplay und Story) einmal;
+                # Produzenten gehoeren nicht zum Drehbuch.
                 aDirectors = []
                 aWriters = []
                 for crew in crews:

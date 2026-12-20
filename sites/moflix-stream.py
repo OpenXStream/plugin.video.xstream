@@ -29,23 +29,17 @@ STATUS = cConfig().getSetting('plugin_' + SITE_IDENTIFIER + '_status')
 ACTIVE = cConfig().getSetting('plugin_' + SITE_IDENTIFIER)
 
 URL_MAIN = 'https://' + DOMAIN + '/'
-# Die Suche laeuft ueber die SUCHSEITE, nicht ueber api/v1/search: seit dem
-# 29.09.2026 legt der Betreiber genau die Such-Endpunkte (api/v1/search und die
-# Titelliste api/v1/titles) hinter eine Cloudflare Managed Challenge — mit jedem
-# Kopfsatz, mit Cookies, mit und ohne Referer (gemessen 01.10.2026); die Listen-
-# Endpunkte (channel, titles/<id>, episodes) kommen durch. Die Seite ist eine
-# Single-Page-App und rendert ihre Suchtreffer serverseitig als JSON in das
-# HTML (`window.bootstrapData`, Loader `searchPage`): dieselbe Suchmaschine wie
-# die API (unscharf: „koenig" findet Koenig-Titel, „spider man" Spider-Man),
-# derselbe Deckel von 20 Treffern, dieselben Felder.
+# Suche: zuerst die Suchseite (Treffer serverseitig als JSON in `window.bootstrapData`, Loader `searchPage`, Deckel 20),
+# ergaenzt um die Kanal-Abfrage; die Such-Endpunkte der API und zeitweise auch die Suchseite liegen hinter einer
+# Cloudflare-Pruefung, die Listen-Endpunkte nicht — dann sucht die Kanal-Abfrage allein (_mergeTitleSearch)
 URL_SEARCH = URL_MAIN + 'search/%s'
 _RE_BOOTSTRAP = re.compile(r'bootstrapData\s*=\s*(\{.*?\})\s*;?\s*</script>', re.S)
-# paginate=lengthAware statt simple: dann nennt die Antwort `total` (gemessen
-# 10.09.2026: movies 9042, now-playing 7057, series 372, Kollektionen ihre
-# Groesse), und daraus wird die Seitenlage am Weiter-Eintrag — bei gleicher
-# Antwortzeit und gleichem Inhalt. Mit `simple` stand dort `total: null`.
+# paginate=lengthAware statt simple: dann nennt die Antwort `total` (mit simple null), daraus wird die Seitenlage
+# am Weiter-Eintrag — bei gleicher Antwortzeit und gleichem Inhalt.
 URL_VALUE = URL_MAIN + 'api/v1/channel/%s?channelType=channel&restriction=&paginate=lengthAware'
-# Kanaele der Startseite, die das Menue selbst fuehrt (load) — showCollections laesst sie aus
+# Die Kanal-API liefert hoechstens 100 Seiten (ab Seite 101 wieder Seite 100, mit next_page 101)
+MAX_PAGES = 100
+# Kanaele der Startseite, die das Menue selbst fuehrt (load) — Genre und Kollektionen lassen sie aus
 MENU_CHANNELS = ('now-playing', 'movies', 'top-rated-movies', 'top-10-movies-serien', 'trending-tv', 'series')
 URL_HOSTER = URL_MAIN + 'api/v1/titles/%s?load=images,genres,productionCountries,keywords,videos,primaryVideo,seasons,compactCredits'
 
@@ -57,26 +51,21 @@ def load():
     params.setParam('page', (1))
     params.setParam('sUrl', URL_VALUE % 'now-playing')
     cGui().addFolder(cGuiElement(cConfig().getLocalizedString(30500), SITE_IDENTIFIER, 'showEntries'), params)  # Neu auf der Seite
-    # Menue nach filmpalast-Vorbild (so entschieden am 10.09.2026):
-    # Filme und Serien als Untermenues mit je zwei Listen, dazwischen die gemischte
-    # Rangliste „Top 10“ (Kanal top-10-movies-serien, 20 Eintraege), Suche zuletzt. Die
-    # Untermenues halten Liste, Rangliste und Kollektionen bzw. Liste und Neuzugang
-    # zusammen — vorher standen alle acht Eintraege flach.
+    # Menue nach filmpalast-Vorbild: Filme und Serien als Untermenues, dazwischen die gemischte
+    # Rangliste „Top 10" (Kanal top-10-movies-serien), Suche zuletzt.
     cGui().addFolder(cGuiElement(cConfig().getLocalizedString(30502), SITE_IDENTIFIER, 'showMoviesMenu'))  # Filme (Untermenue)
     params.setParam('sUrl', URL_VALUE % 'top-10-movies-serien')
     cGui().addFolder(cGuiElement(cConfig().getLocalizedString(30883), SITE_IDENTIFIER, 'showEntries'), params)  # Top 10
     cGui().addFolder(cGuiElement(cConfig().getLocalizedString(30511), SITE_IDENTIFIER, 'showSeriesMenu'))  # Serien (Untermenue)
-    # Die Suche erbt die sUrl des letzten Eintrags mit Parametern (gemeinsamer
-    # ParameterHandler, Referer haengt daran) — die Top-10-Adresse; sie liegt auf der
-    # eigenen Domain, mehr braucht die API nicht. Kollektionen sind Filmreihen und
-    # stehen im Filme-Untermenue (so entschieden am 10.09.2026: „gehoert eigentlich zu Filmen“).
+    # Die Genre-Reihen tragen Filme und Serien, deshalb im Hauptmenue; Kollektionen sind Filmreihen im Filme-Untermenue
+    cGui().addFolder(cGuiElement(cConfig().getLocalizedString(30506), SITE_IDENTIFIER, 'showGenres'))  # Genre
     cGui().addFolder(cGuiElement(cConfig().getLocalizedString(30520), SITE_IDENTIFIER, 'showSearch'), params)  # Search
     cGui().setEndOfDirectory()
 
 
 def showMoviesMenu():
     """Untermenue Filme: Alle Filme (Kanal movies), Top Filme (top-rated-movies) und die
-    Kollektionen (Filmreihen der Startseite)."""
+    Kollektionen (Filmreihen der Seite und reine Film-Reihen der Startseite)."""
     params = ParameterHandler()
     params.setParam('page', 1)
     params.setParam('sUrl', URL_VALUE % 'movies')
@@ -92,8 +81,7 @@ def showSeriesMenu():
     zuletzt eingestellte Serien) und Alle Serien (Kanal series)."""
     params = ParameterHandler()
     params.setParam('page', 1)
-    # Neuzugang zuerst, dann die Gesamtliste (so entschieden am 10.09.2026: „bei Serien sollten neue
-    # Serien oben sein“ — wie Neu vor Filme im Hauptmenue)
+    # Neuzugang zuerst, dann die Gesamtliste (neue Serien oben, wie Neu vor Filme im Hauptmenue)
     params.setParam('sUrl', URL_VALUE % 'trending-tv')
     cGui().addFolder(cGuiElement(cConfig().getLocalizedString(30884), SITE_IDENTIFIER, 'showEntries'), params)  # Neue Serien
     params.setParam('sUrl', URL_VALUE % 'series')
@@ -101,25 +89,16 @@ def showSeriesMenu():
     cGui().setEndOfDirectory()
 
 
-def showCollections():
-    """Kollektionen der Seite, gelesen aus dem Startseiten-Kanal der API.
-
-    `channel/homepage` liefert alle Kanaele der Startseite (10.09.2026: 36, davon
-    30 Kollektionen). Eine Kollektion ist ein Kanal im Grid-Layout, der weder News
-    ist noch ueber die Auto-Methoden der Seite laeuft (Top 10 = moflixTop10,
-    Releasing soon = upcoming) und nicht schon als eigener Menuepunkt gefuehrt
-    wird (MENU_CHANNELS). Mehr laesst die Konfiguration nicht unterscheiden —
-    „Herr der Ringe“ traegt exakt dieselben Felder wie „Now playing“. Bis zum
-    10.09.2026 stand hier eine feste Liste mit 29 Slugs; die Seite fuehrte da schon
-    30 (Final Destination fehlte). Namen sind die der Seite.
+def _homeChannels():
+    """Reihen der Startseite (API-Kanal homepage) als (Name, Slug, contentModel) in Seitenreihenfolge: Grid-Kanaele ohne
+    News, ohne die Auto-Methoden der Seite (Top 10, Releasing soon) und ohne die Kanaele des Menues (MENU_CHANNELS).
+    Namen sind die der Seite — eine feste Liste veraltet.
     """
-    oGui = cGui()
-    params = ParameterHandler()
     oRequest = cRequestHandler(URL_VALUE % 'homepage')
     oRequest.addHeaderEntry('Referer', URL_MAIN)
     jHome = oRequest.requestJson()
     aChannels = ((jHome or {}).get('channel') or {}).get('content', {}).get('data') or []
-    collections = []
+    aRows = []
     for jChannel in aChannels:
         jConfig = jChannel.get('config') or {}
         if jConfig.get('layout') != 'grid' or jConfig.get('contentModel') == 'newsArticle':
@@ -129,29 +108,56 @@ def showCollections():
         sName = (jChannel.get('name') or '').strip()
         sSlug = jChannel.get('slug') or ''
         if sName and sSlug:
-            collections.append({'name': sName, 'slug': sSlug})
-    if not collections:
-        oGui.showInfo()
-        return
-    for coll in sorted(collections, key=lambda x: x['name'].lower()):
-        params.setParam('sUrl', URL_VALUE % coll['slug'])
-        oGui.addFolder(cGuiElement(coll['name'], SITE_IDENTIFIER, 'showEntries'), params)
+            aRows.append((sName, sSlug, jConfig.get('contentModel') or ''))
+    return aRows
+
+
+def _addChannels(oGui, aChannels):
+    """Je Kanal (Name, Slug) ein Ordner auf seine Liste"""
+    params = ParameterHandler()
+    params.setParam('page', 1)
+    for sName, sSlug in aChannels:
+        params.setParam('sUrl', URL_VALUE % sSlug)
+        oGui.addFolder(cGuiElement(sName, SITE_IDENTIFIER, 'showEntries'), params)
     oGui.setEndOfDirectory()
 
 
+def showGenres():
+    """Genre: die Reihen der Startseite mit Filmen und Serien (contentModel title) in der Reihenfolge der Seite —
+    reine Film-Reihen stehen unter Kollektionen."""
+    oGui = cGui()
+    aGenres = [(sName, sSlug) for sName, sSlug, sModel in _homeChannels() if sModel != 'movie']
+    if not aGenres:
+        oGui.showInfo()
+        return
+    _addChannels(oGui, aGenres)
+
+
+def showCollections():
+    """Kollektionen: die Filmreihen der Seite (API-Kanal kollektionen, auf der Seite /kollektionen) und die reinen
+    Film-Reihen der Startseite (contentModel movie), A-Z."""
+    oGui = cGui()
+    oRequest = cRequestHandler(URL_VALUE % 'kollektionen')
+    oRequest.addHeaderEntry('Referer', URL_MAIN)
+    jColl = oRequest.requestJson()
+    aCollections = [((jChannel.get('name') or '').strip(), jChannel.get('slug') or '')
+                    for jChannel in ((jColl or {}).get('channel') or {}).get('content', {}).get('data') or []]
+    aCollections += [(sName, sSlug) for sName, sSlug, sModel in _homeChannels() if sModel == 'movie']
+    aSeen, aUnique = set(), []
+    for sName, sSlug in aCollections:
+        if sName and sSlug and sSlug not in aSeen:
+            aSeen.add(sSlug)
+            aUnique.append((sName, sSlug))
+    if not aUnique:
+        oGui.showInfo()
+        return
+    _addChannels(oGui, sorted(aUnique, key=lambda x: x[0].lower()))
+
+
 def _handlerWasSilent(oRequest):
-    """Hat der requestHandler zu diesem Fehlfall selbst schon etwas gesagt?
-
-    Er meldet von sich aus bei Timeout, Cloudflare/DDoS-Sperre, URL-Fehler und
-    bei 4xx/5xx. In all diesen Faellen darf hier KEINE zweite Meldung kommen,
-    sonst sieht der Nutzer zwei Hinweise hintereinander.
-
-    Stumm bleibt genau ein Fall: die Antwort war technisch in Ordnung (2xx/3xx),
-    enthielt aber kein brauchbares JSON — die API liefert ihre Fehlerseite als
-    HTTP 200 mit HTML. Nur dann meldet der Aufrufer selbst.
-
-    Ohne Status (leerer String) lag ein Transportfehler vor, den der Handler
-    bereits angezeigt hat.
+    """Hat der requestHandler zu diesem Fehlfall selbst schon etwas gesagt (Timeout, Cloudflare/DDoS, URL-Fehler,
+    4xx/5xx, Transportfehler ohne Status)? Dann keine zweite Meldung. Stumm bleibt er nur, wenn die Antwort technisch
+    in Ordnung war (2xx/3xx), aber kein brauchbares JSON trug (Fehlerseite als HTTP 200) — dann meldet der Aufrufer.
     """
     try:
         iStatus = int(oRequest.getStatus())
@@ -172,22 +178,18 @@ def showEntries(entryUrl=False, sGui=False):
     if not jSearch:
         if not sGui and _handlerWasSilent(oRequest): oGui.showInfo()
         return
-    # Die Kanal-API deckelt bei Seite 100: hoehere Seiten liefern Seite 100 erneut, mit
-    # next_page 101 — ein endloser Weiter-Eintrag (gemessen 10.09.2026 im Listenende-Test,
-    # galt schon mit paginate=simple). Erkennbar nur daran, dass die Antwort eine kleinere
-    # Seite nennt als angefragt: dann ist das Ende erreicht, Meldung wie bei jeder Site
-    # hinter der letzten Seite.
+    # Die Kanal-API deckelt bei Seite 100: hoehere Seiten liefern Seite 100 erneut mit next_page 101 (endloser
+    # Weiter-Eintrag). Erkennbar nur daran, dass die Antwort eine kleinere Seite nennt als angefragt — dann ist das
+    # Ende erreicht, Meldung wie bei jeder Site hinter der letzten Seite.
     jClamp = ((jSearch.get('channel') or {}).get('content') or {}) if isinstance(jSearch, dict) else {}
     if iPage > 0 and jClamp.get('current_page') and int(jClamp['current_page']) < iPage:
         if not sGui:
             oGui.showInfo()
         return
     aResults = jSearch['channel']['content']['data']
-    # NICHT sortieren: die Liste kommt seitenweise (50 je Seite), und die Seite liefert
-    # ihre eigene Ordnung mit (config.contentOrder, z.B. popularity:desc oder
-    # created_at:desc). Alphabetisch je Seite zu sortieren zerstoert diese Ordnung und
-    # ist trotzdem nur innerhalb einer Seite alphabetisch. Die Suche sortiert weiterhin
-    # (showSearchEntries) - dort liegt die vollstaendige Trefferliste auf einmal vor.
+    # NICHT sortieren: die Liste kommt seitenweise mit der Ordnung der Seite (config.contentOrder); je Seite
+    # alphabetisch zerstoert sie und ist doch nur seitenweise sortiert. Die Suche sortiert (showSearchEntries), dort
+    # liegt die ganze Trefferliste auf einmal vor.
     total = len(aResults)
     if len(aResults) == 0:
         if not sGui: oGui.showInfo()
@@ -195,10 +197,11 @@ def showEntries(entryUrl=False, sGui=False):
     for i in aResults:
         sId = str(i['id'])
         sName = str(i['name'])
+        sYear = str((i.get('release_date') or '').split('-')[0].strip())   # release_date fehlt mitunter oder ist None
         if 'is_series' in i: isTvshow = i['is_series']
         oGuiElement = cGuiElement(sName, SITE_IDENTIFIER, 'showSeasons' if isTvshow else 'showHosters')
-        if 'release_date' in i and len(str(i['release_date'].split('-')[0].strip())) != '': 
-            oGuiElement.setYear(str(i['release_date'].split('-')[0].strip()))
+        if sYear:
+            oGuiElement.setYear(sYear)
         if 'description' in i and i['description'] != '': 
             oGuiElement.setDescription(str(i['description']))
         if 'poster' in i and i['poster'] != '': 
@@ -213,34 +216,26 @@ def showEntries(entryUrl=False, sGui=False):
         params.setParam('entryUrl', URL_HOSTER % sId)
         params.setParam('sThumbnail', i['poster'])
         params.setParam('sName', sName)
-        # Year an showSeasons weitergeben
-        if 'release_date' in i and i['release_date']:
-            sYearTmp = str(i['release_date'].split('-')[0].strip())
-            if sYearTmp: params.setParam('sYear', sYearTmp)
+        # Jahr an showSeasons weitergeben; ohne Jahr leer (faellt aus der Adresse), sonst bliebe das des Eintrags davor
+        params.setParam('sYear', sYear)
         oGui.addFolder(oGuiElement, params, isTvshow, total)
     if not sGui:
-        # Weiter-Eintrag nur, wenn die Seite tatsaechlich eine Folgeseite meldet.
-        # next_page steht in derselben Antwort und kostet keinen Zusatzabruf; ohne die
-        # Pruefung landet der Nutzer am Listenende auf "Es wurde kein Eintrag gefunden"
-        # (belegt an "Top Filme": 21 Eintraege, next_page null, Seite 2 leer).
+        # Weiter-Eintrag nur, wenn die Seite eine Folgeseite meldet (next_page in derselben Antwort, kein Zusatzabruf) und
+        # der Deckel der API nicht erreicht ist; sonst landet der Nutzer am Listenende auf „Es wurde kein Eintrag gefunden".
         jContent = jSearch['channel']['content']
-        if jContent.get('next_page'):
-            sPageNr = int(params.getValue('page'))
-            if sPageNr == 0:
-                sPageNr = 2
-            else:
-                sPageNr += 1
-            params.setParam('page', int(sPageNr))
-            # Seitenlage aus derselben Antwort: current_page, per_page und total
-            # (Quelle 3 der Seitenlage-Regel, kein Zusatzabruf); fehlt total,
-            # bleibt der Eintrag wie immer
+        if jContent.get('next_page') and iPage < MAX_PAGES:
+            oParams = ParameterHandler()   # frisch: die Werte der Eintraege gehoeren nicht an den Weiter-Eintrag
+            oParams.setParam('page', 2 if iPage == 0 else iPage + 1)
+            # Seitenlage aus derselben Antwort (current_page, per_page, total), hoechstens MAX_PAGES; fehlt total, bleibt
+            # der Eintrag wie immer
             sPageInfo = ''
             try:
                 if jContent.get('total') and jContent.get('per_page'):
-                    sPageInfo = cGui.pageInfo(jContent.get('current_page'), -(-int(jContent['total']) // int(jContent['per_page'])))
+                    iLast = min(-(-int(jContent['total']) // int(jContent['per_page'])), MAX_PAGES)
+                    sPageInfo = cGui.pageInfo(jContent.get('current_page'), iLast)
             except (TypeError, ValueError):
                 sPageInfo = ''
-            oGui.addNextPage(SITE_IDENTIFIER, 'showEntries', params, sPageInfo)
+            oGui.addNextPage(SITE_IDENTIFIER, 'showEntries', oParams, sPageInfo)
         oGui.setView('tvshows' if isTvshow else 'movies')
         oGui.setEndOfDirectory()
 
@@ -268,25 +263,18 @@ def showSeasons(sGui=False):
         return
     sDesc = jSearch['title']['description']
     aResults = jSearch['seasons']['data']
-    # Die Seite liefert Staffeln in 8er-Bloecken, die Reihenfolge wechselt: bis 08/2026
-    # ABSTEIGEND (25.08.2026, Stargate: 3-10 im ersten Block, dann 1-2), am 14.10.2026
-    # aufsteigend (Stargate 1-8, dann 9-10; Supernatural und Suits ebenso). Wer nur den
-    # ersten Block nimmt und ihn sortiert, zeigt je nach Lage die spaeten Staffeln zuerst
-    # oder versteckt die letzten hinter "Naechste Seite". Deshalb hier ALLE Bloecke holen
-    # und danach aufsteigend ausgeben — die Staffelebene blaettert nicht mehr. Kostet nur
-    # bei Serien mit mehr als 8 Staffeln einen Zusatzabruf (gemessen Supernatural,
-    # 15 Staffeln: 0,44 s -> 0,72 s).
+    # Die Seite liefert Staffeln in 8er-Bloecken, die Reihenfolge wechselt (mal absteigend, mal aufsteigend): wer nur
+    # den ersten Block nimmt, zeigt je nach Lage spaete Staffeln zuerst oder versteckt die letzten hinter "Naechste
+    # Seite". Deshalb ALLE Bloecke holen und aufsteigend ausgeben (Zusatzabruf nur ab 9 Staffeln).
     iNext = jSearch['seasons'].get('next_page')
     while iNext:
         oRequestNext = cRequestHandler(entryUrl + '&page=' + str(iNext))
         oRequestNext.addHeaderEntry('Referer', entryUrl)
         jNext = oRequestNext.requestJson()
         if not jNext or not jNext.get('seasons'):
-            # Ein gescheiterter Block beendete die Sammlung bisher STILL — bei
-            # Serien mit mehr als 8 Staffeln fehlten dann Staffeln ohne jede
-            # Meldung. Einmal mit Pause nachfassen (Referer bleibt gesetzt,
-            # ohne ihn antwortet die API mit 401); bleibt der Block weg, wird
-            # der Abbruch wenigstens geloggt.
+            # Ein gescheiterter Block beendete die Sammlung sonst STILL (Staffeln fehlten
+            # ohne Meldung): einmal mit Pause nachfassen (Referer bleibt gesetzt, ohne ihn
+            # antwortet die API mit 401); bleibt der Block weg, wird der Abbruch geloggt.
             time.sleep(RETRY_PAUSE)
             oRequestNext = cRequestHandler(entryUrl + '&page=' + str(iNext))
             oRequestNext.addHeaderEntry('Referer', entryUrl)
@@ -330,7 +318,7 @@ def showEpisodes(sGui=False):
     sId = params.getValue('sId')
     sSeasonNr = params.getValue('sSeasonNr')
     sTVShowTitle = params.getValue('sName') or ''
-    sUrl = URL_MAIN + 'api/v1/titles/%s/seasons/%s/episodes?perPage=100&query=&page=1' % (sId, sSeasonNr) #Hep 02.12.23: Abfrage für einzelne Episoden per query force auf 100 erhöht
+    sUrl = URL_MAIN + 'api/v1/titles/%s/seasons/%s/episodes?perPage=100&query=&page=1' % (sId, sSeasonNr)  # Hep: Abfrage für einzelne Episoden per query force auf 100 erhöht
     oRequest = cRequestHandler(sUrl)
     oRequest.addHeaderEntry('Referer', sUrl)
     jSearch = oRequest.requestJson()
@@ -364,57 +352,44 @@ def showEpisodes(sGui=False):
         oGui.addFolder(oGuiElement, params, False, total)
         iAdded += 1
     if iAdded == 0:
-        # Die API kann eine Staffel liefern, deren Episoden alle noch ohne
-        # Video sind (primary_video null) — oben wird dann jeder Eintrag
-        # uebersprungen und der Nutzer saehe ein leeres Verzeichnis ohne
-        # jeden Hinweis. Belegt an "Alice in Borderland" Staffel 3.
+        # Die API kann eine Staffel liefern, deren Episoden alle noch ohne Video sind (primary_video
+        # null): dann der Hinweis statt eines leeren Verzeichnisses.
         if not sGui: oGui.showInfo()
         return
     oGui.setView('episodes')
     oGui.setEndOfDirectory()
 
 
+def _query(sSearchText):
+    """Suchbegriff, wie er an die Seite geht: ohne Fragezeichen, denn jede Abfrage mit „?" im Begriff beantwortet sie mit
+    403. Es geht das laengste Stueck zwischen den Fragezeichen; es steht im Titel, die Abfrage sucht Teilstrings."""
+    return max((s.strip() for s in sSearchText.split('?')), key=len) if '?' in sSearchText else sSearchText
+
+
 def _mergeTitleSearch(aResults, sSearchText):
-    """Treffer der Kanal-Abfrage ergaenzen.
-
-    Die Suche der Seite deckelt hart bei 20 Treffern und sortiert nach eigener
-    Relevanz. Bei Titeln, die mit einem haeufigen Wort beginnen, faellt der
-    exakte Treffer dadurch aus der Liste: "Der Kinderfluesterer" und "The Last
-    Sunrise" stehen im Katalog, kommen aber unter den 20 nicht vor, waehrend
-    "Kinderfluesterer" ohne Artikel sie findet (gemessen 31.08.2026).
-
-    Der Kanal-Endpunkt (unsere Listen-API) beachtet `query=` und sucht enger —
-    Teilstring im Titel und Originaltitel, Filme und Serien je ein Aufruf —
-    und findet genau diese Faelle, liefert dafuer insgesamt weniger (walking
-    dead 6 gegen 14). Deshalb wird ERGAENZT statt getauscht — gemessen bleibt
-    die Breite erhalten (01.10.2026: star wars 20 -> 27, der Kinderfluesterer
-    +1, alive +3, walking dead und matrix unveraendert). Bis zum 30.09.2026
-    kam die Ergaenzung von api/v1/titles?query= — der Endpunkt liegt seitdem
-    hinter der Cloudflare-Challenge (siehe URL_SEARCH).
-
-    Kanal-Eintraege tragen dieselben Feldnamen wie die Suchtreffer, die
-    Ausgabeschleife braucht also keine Sonderbehandlung. Entdoppelt wird ueber
-    die id.
-    """
-    if not sSearchText:
+    """Treffer der Kanal-Abfrage (`query=`, Teilstring in Titel und Originaltitel) ergaenzen, entdoppelt ueber die id: die
+    Suchseite deckelt bei 20 Treffern nach Relevanz (exakte Titel mit haeufigem Anfangswort fallen heraus), die Kanal-
+    Abfrage liefert weniger; liefert die Suchseite nichts (Cloudflare-Pruefung), traegt die Kanal-Abfrage sie allein."""
+    sQuery = _query(sSearchText or '')
+    if not sQuery:
         return aResults
     aExtra = []
-    for sChannel in ('movies', 'series'):
-        oRequest = cRequestHandler(URL_VALUE % sChannel + '&query=' + cParser.quotePlus(sSearchText), ignoreErrors=True)
-        oRequest.addHeaderEntry('Referer', URL_MAIN)
-        jChannel = oRequest.requestJson()
-        if not isinstance(jChannel, dict):
-            continue
-        aData = ((jChannel.get('channel') or {}).get('content') or {}).get('data')
-        if isinstance(aData, list):
-            aExtra.extend(aData)
+    # Die Kanal-Abfrage nimmt den Apostroph zeichengenau, die Titel tragen beide Formen; die Suche kommt mit dem geraden
+    # (plainApostrophe), gefragt werden beide
+    for sForm in cParser.apostropheForms(sQuery):
+        for sChannel in ('movies', 'series'):
+            oRequest = cRequestHandler(URL_VALUE % sChannel + '&query=' + cParser.quotePlus(sForm), ignoreErrors=True)
+            oRequest.addHeaderEntry('Referer', URL_MAIN)
+            jChannel = oRequest.requestJson()
+            if not isinstance(jChannel, dict):
+                continue
+            aData = ((jChannel.get('channel') or {}).get('content') or {}).get('data')
+            if isinstance(aData, list):
+                aExtra.extend(aData)
     if not aExtra:
         return aResults
-    # Die Kanal-Abfrage sucht nur im Titel — inklusive Originaltitel: sie findet
-    # „Krieg der Sterne" fuer „star wars". Der Titelfilter der Ausgabeschleife warf
-    # genau diesen Treffer wieder weg, auch wenn ihn die Suche der Seite ebenfalls
-    # lieferte. Alles, was die Kanal-Abfrage kennt, wird markiert und
-    # ueberspringt den Filter (gemessen 02.09.2026 ueber 7 Begriffe: +1, -0).
+    # Die Kanal-Abfrage sucht auch im Originaltitel (findet „Krieg der Sterne" fuer „star wars"), der Titelfilter
+    # wuerfe genau diese Treffer weg: alles, was die Kanal-Abfrage kennt, wird markiert und ueberspringt den Filter.
     aTitleIds = set(str(x.get('id')) for x in aExtra if isinstance(x, dict) and x.get('name'))
     for x in aResults:
         if isinstance(x, dict) and str(x.get('id')) in aTitleIds:
@@ -432,13 +407,8 @@ def _mergeTitleSearch(aResults, sSearchText):
 
 
 def _searchPageResults(sHtmlContent):
-    """Die Treffer aus dem HTML der Suchseite — None, wenn die Seite keine traegt.
-
-    Die Trefferliste steht als JSON im Inline-Skript `window.bootstrapData`
-    unter loaders.searchPage.results (Aufbau in URL_SEARCH). Kein JSON, kein
-    Loader oder keine Liste heisst: die Antwort war keine Suchseite — ein
-    Fehler-Sentinel des requestHandlers, eine Fehlerseite der Seite oder ein
-    Begriff, fuer den die Seite keinen Loader rechnet.
+    """Die Treffer aus dem HTML der Suchseite (JSON in `window.bootstrapData` unter loaders.searchPage.results) —
+    None, wenn die Antwort keine Suchseite war (Fehler-Sentinel, Fehlerseite, Begriff ohne Loader).
     """
     oMatch = _RE_BOOTSTRAP.search(sHtmlContent or '')
     if not oMatch:
@@ -458,13 +428,10 @@ def showSearchEntries(entryUrl=False, sGui=False, sSearchText=''):
     oGui = sGui if sGui else cGui()
     params = ParameterHandler()
     if not entryUrl: entryUrl = params.getValue('sUrl')
-    oRequest = cRequestHandler(entryUrl, ignoreErrors=(sGui is not False))
+    # Ohne Meldung: steht die Suchseite hinter der Cloudflare-Pruefung, liefert die Kanal-Abfrage die Treffer
+    oRequest = cRequestHandler(entryUrl, ignoreErrors=True)
     oRequest.addHeaderEntry('Referer', URL_MAIN)
-    aResults = _searchPageResults(oRequest.request())
-    if aResults is None:
-        if not sGui and _handlerWasSilent(oRequest): oGui.showInfo()
-        return
-    aResults = _mergeTitleSearch(aResults, sSearchText)
+    aResults = _mergeTitleSearch(_searchPageResults(oRequest.request()) or [], sSearchText)
     aResults = sorted(aResults, key=lambda x: x['name'].lower())
     total = len(aResults)
     if len(aResults) == 0:
@@ -476,10 +443,8 @@ def showSearchEntries(entryUrl=False, sGui=False, sSearchText=''):
         if 'person' in i['model_type']: continue # Personen in der Suche ausblenden
         sId = str(i['id'])
         sName = str(i['name'])
-        # release_date fehlt bei manchen Eintraegen bzw. kann None sein. Ohne
-        # Absicherung wirft der Zugriff und bricht die GANZE Suchliste ab
-        # (KeyError/AttributeError, nachgestellt: 0 statt Treffer). Personen
-        # fangen wir eine Zeile weiter oben schon ab — der Schutz gilt dem Rest.
+        # release_date fehlt bei manchen Eintraegen bzw. ist None: ohne Absicherung wirft der
+        # Zugriff und bricht die GANZE Suchliste ab. Personen faengt die Zeile darueber schon ab.
         sYear = str((i.get('release_date') or '').split('-')[0].strip())
         if sSearchText.lower() and not i.get('_titleHit') and not cParser.searchTitle(sSearchText, sName.lower()): continue
         if 'is_series' in i: isTvshow = i['is_series']
@@ -500,14 +465,13 @@ def showSearchEntries(entryUrl=False, sGui=False, sSearchText=''):
         params.setParam('entryUrl', URL_HOSTER % sId)
         params.setParam('sThumbnail', i['poster'])
         params.setParam('sName', sName)
+        params.setParam('sYear', sYear)   # wie die Listen: derselbe Titel traegt auf beiden Wegen dieselbe Adresse
         oGui.addFolder(oGuiElement, params, isTvshow, total)
         iShown += 1
     if not sGui:
         oGui.setView('tvshows' if isTvshow else 'movies')
-        # Kamen Treffer an, wurden aber ALLE vom Titelfilter verworfen,
-        # stand hier bisher ein leeres Verzeichnis ohne jeden Hinweis
-        # (belegt mit dem Suchbegriff "2019"). Klasse (H): lieber die
-        # normale Kein-Inhalt-Meldung als eine stumme leere Liste.
+        # Kamen Treffer an, wurden aber ALLE vom Titelfilter verworfen: die normale Kein-Inhalt-Meldung
+        # statt einer stummen leeren Liste.
         if not iShown:
             oGui.showInfo()
         oGui.setEndOfDirectory()
@@ -525,14 +489,13 @@ def showHosters():
     else:
         aResults = jSearch['episode']['videos']
     if len(aResults) == 0:
-        # Ohne eigene Meldung: hoster.py meldet die leere Hosterliste selbst („Stream // Hoster nicht
-        # verfuegbar", 30141), eine Meldung hier war die zweite Einblendung fuer denselben Klick
-        # (27.10.2026; wie beim Sprach-Hinweis, cGui.showLanguage)
+        # Ohne eigene Meldung: hoster.py meldet die leere Hosterliste selbst (30141), eine Meldung hier
+        # waere die zweite Einblendung fuer denselben Klick (wie beim Sprach-Hinweis, cGui.showLanguage).
         return
     for i in aResults:
         sQuality = str(i['quality'])
         if 'None' in sQuality: 
-            sQuality = '720p'
+            sQuality = ''
         sUrl = str(i['src'])
         if 'Mirror' in i['name']: # Wenn Mirror als sName hole realen Name aus der URL
             sName = cParser.urlparse(sUrl)
@@ -540,7 +503,8 @@ def showHosters():
             sName = str(i['name'].split('-')[0].strip())
         if cConfig().isBlockedHoster(sUrl)[0]: continue  # Hoster aus settings.xml oder deaktivierten Resolver ausschließen
         if 'youtube' in sUrl: continue # Trailer ausblenden
-        hoster = {'link': sUrl, 'name': sName, 'displayedName': '%s [I][%s][/I]' % (sName, sQuality), 'quality': sQuality}
+        hoster = {'link': sUrl, 'name': sName, 'displayedName': '%s [I][%s][/I]' % (sName, sQuality) if sQuality else sName}
+        if sQuality: hoster['quality'] = sQuality
         hosters.append(hoster)
     if hosters:
         hosters.append('getHosterUrl')
@@ -563,5 +527,5 @@ def showSearch():
 
 
 def _search(oGui, sSearchText):
-    # Form: search/Super%20Mario — der Begriff steht im Pfad mit quote
-    showSearchEntries(URL_SEARCH % cParser.quote(sSearchText), oGui, sSearchText)
+    # Form: search/Super%20Mario — der Begriff steht im Pfad mit quote (ohne Fragezeichen, _query)
+    showSearchEntries(URL_SEARCH % cParser.quote(_query(sSearchText)), oGui, sSearchText)

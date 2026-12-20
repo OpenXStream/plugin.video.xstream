@@ -10,7 +10,7 @@ import xbmcgui
 from resources.lib.handler.parameterHandler import ParameterHandler
 from resources.lib.handler.requestHandler import cRequestHandler, REQUEST_ERRORS
 from resources.lib.logger import logger
-from resources.lib.wrappers.meinecloud import resolveMeinecloud, resolveMeinecloudSerial, expandHosterList, buildHosterFromUrl, buildMergedHosters, MEINECLOUD_TRIGGER, isPlatformUrl, platformImdbId, platformSnippetId, packSourceUrls, unpackSourceUrls
+from resources.lib.wrappers.devideosrc import resolveDevideosrcSerial, expandHosterList, buildHosterFromUrl, platformImdbId, platformMovieUrl, packSourceUrls, unpackSourceUrls
 from resources.lib.tools import cParser, cUtil
 from resources.lib.gui.guiElement import cGuiElement
 from resources.lib.config import cConfig
@@ -24,40 +24,35 @@ if cConfig().getSetting('global_search_' + SITE_IDENTIFIER) == 'false':
     SITE_GLOBAL_SEARCH = False
     logger.info('-> [SitePlugin]: globalSearch for %s is deactivated.' % SITE_NAME)
 
-DOMAIN = cConfig().getSetting('plugin_' + SITE_IDENTIFIER + '.domain', 'streamcloud.date')
+DOMAIN = cConfig().getSetting('plugin_' + SITE_IDENTIFIER + '.domain', 'streamcloud.ws')
 STATUS = cConfig().getSetting('plugin_' + SITE_IDENTIFIER + '_status')
 ACTIVE = cConfig().getSetting('plugin_' + SITE_IDENTIFIER)
 
-# Seit dem 03.11.2026 ist die Seite eine Next.js-App: Adressen ohne Schraegstrich am Ende (die alten
-# DLE-Pfade wie /filme-stream/ und /serien/ leiten weiter), Karten statt DLE-Kurzmeldungen, der
-# Player bettet weiter die Plattform ein (DEVIDEOSRC, Wrapper meinecloud).
+# Die Seite ist eine Next.js-App: Adressen ohne Schraegstrich am Ende (alte DLE-Pfade leiten weiter), Karten statt
+# DLE-Kurzmeldungen; der Player bettet die Plattform ein (DEVIDEOSRC, Wrapper devideosrc).
 URL_MAIN = 'https://' + DOMAIN + '/'
 URL_MAINPAGE = URL_MAIN + 'streamcloud'
 URL_KINO = URL_MAIN + 'kinofilme'
-# Trends: eine Uebersichtsseite wie die Startseite — eine Kartenliste „Trends heute" und die Reihen „Beliebt in
-# Deutschland" und „Trends der Woche" (03.11.2026: 11, 16 und 12 Titel, Filme und zum Teil Serien, laut Seite
-# mehrmals taeglich neu); in der Navigation der Seite heisst der Punkt „Trending"
+# Trends: eine Uebersichtsseite wie die Startseite (Kartenliste „Trends heute" und Reihen); in der Navigation der
+# Seite heisst der Punkt „Trending".
 URL_TRENDS = URL_MAIN + 'trends'
-# Die Gesamtlisten kommen ueber /discover: dieselben Titel in derselben Reihenfolge wie /filme bzw.
-# /serien (03.11.2026: die ersten 48 gleich, 34.202 Filme und 1.426 Serien auf beiden Wegen), aber
+# Charts: Reiter der Seite (Alles, Filme, Serien) mit Rangliste und weiteren Abschnitten (Groesster Sprung).
+URL_CHARTS = URL_MAIN + 'top-charts'
+# Reihen ohne Karten im HTML (nachgeladen oder breite Karten) liefert /api/riga?i=<Platz der Reihe> als JSON.
+URL_ROW_API = URL_MAIN + 'api/riga?i=%d'
+# Die Gesamtlisten kommen ueber /discover: dieselben Titel in derselben Reihenfolge wie /filme bzw. /serien, aber
 # mit „Seite x von y" — /filme und /serien nennen ihr Ende nicht.
 URL_MOVIES = URL_MAIN + 'discover?t=movie&sort=neu'
 URL_SERIES = URL_MAIN + 'discover?t=tv&sort=neu'
 URL_DISCOVER = URL_MAIN + 'discover'
 URL_GENRE = URL_MAIN + 'discover?g=%s&sort=neu'
-# Suche zuerst ueber den Textfilter von /discover: er sucht die Wortfolge am Stueck im Titel und im
-# Originaltitel und blaettert (03.11.2026: „star wars" 23 samt „Krieg der Sterne", „walking dead" 9,
-# „könig" 227 auf 4 Seiten) — deshalb dort kein Titelfilter im Addon, er wuerfe die Originaltitel-Treffer
-# weg. Die Wortfolge muss aber zeichengleich stehen: „spider man" 0 (die Seite schreibt „Spider-Man", 13),
-# „Der Herr der Ringe: Die Rückkehr des Königs" 0 (die Seite schreibt „ - " statt „: "). Findet /discover
-# nichts, fragt die Suche einmal /suche: ODER ueber die Woerter, nach Relevanz, hoechstens 60 Titel ohne
-# Folgeseite („spider man" 60, davon 13 mit allen Woertern im Titel) — dort filtert das Addon mit
-# cParser.searchTitle und bietet kein Weiter an.
+# Suche zuerst ueber den Textfilter von /discover: Wortfolge am Stueck in Titel und Originaltitel, blaettert —
+# deshalb dort kein Titelfilter (er wuerfe die Originaltitel-Treffer weg). Findet /discover nichts (die Wortfolge
+# muss zeichengleich stehen), einmal /suche: ODER ueber die Woerter, ohne Folgeseite, mit cParser.searchTitle.
 URL_SEARCH = URL_MAIN + 'discover?q=%s'
 URL_SEARCH_ANY = URL_MAIN + 'suche?q=%s'
-# Jahr: /jahr/<JJJJ> listet die Filme und Serien eines Jahres wie die Listen mit „Seite x von y" (03.11.2026: 2025
-# 954 Titel auf 16 Seiten, 1950 41 Titel). Eine Uebersicht aller Jahre gibt es nicht (/jahr antwortet 404), deshalb
-# die Eingabe wie bei AniWorld und SerienStream.
+# Jahr: /jahr/<JJJJ> listet die Titel eines Jahres mit „Seite x von y". Eine Uebersicht aller Jahre gibt es nicht
+# (/jahr antwortet 404), deshalb die Eingabe wie bei AniWorld und SerienStream.
 URL_YEAR = URL_MAIN + 'jahr/%s'
 
 
@@ -75,6 +70,9 @@ def load():
     params.setParam('sUrl', URL_MOVIES)
     cGui().addFolder(cGuiElement(cConfig().getLocalizedString(30502), SITE_IDENTIFIER, 'showEntries'), params)  # Movies
     params = ParameterHandler()
+    params.setParam('sUrl', URL_CHARTS)
+    cGui().addFolder(cGuiElement(cConfig().getLocalizedString(30926), SITE_IDENTIFIER, 'showCharts'), params)  # Charts
+    params = ParameterHandler()
     params.setParam('sUrl', URL_TRENDS)
     cGui().addFolder(cGuiElement(cConfig().getLocalizedString(30555), SITE_IDENTIFIER, 'showRows'), params)  # Trends
     params = ParameterHandler()
@@ -86,25 +84,23 @@ def load():
     cGui().setEndOfDirectory()
 
 
-# Karte (Listen, Reihen der Startseite, Entdecken; Markup 03.11.2026):
-# <a class="cv" href="/filme/<id>-<slug>" title="Name" …><div class="cv-art"><img src="…">…</div>
-# <div class="cv-t">Name</div><div class="cv-m">2026 · ★ 6,8</div></a>
-# Film oder Serie steht in der Adresse (/filme/ bzw. /serie/) — kein Abruf der Detailseite mehr.
+# Karte (Listen, Reihen der Startseite, Entdecken): <a class="cv" href="/filme/<id>-<slug>" title="Name" …> mit
+# <div class="cv-art"><img src="…">, <div class="cv-t">Name</div> und <div class="cv-m">Jahr · ★ Wertung</div>.
+# Film oder Serie steht in der Adresse (/filme/ bzw. /serie/) — kein Abruf der Detailseite.
 _RE_CARD = re.compile(r'<a class="cv" href="([^"]+)" title="([^"]*)"[^>]*>(.*?)</a>', re.S)
 _RE_CARD_TYPE = re.compile(r'^(?:https?://[^/]+)?/(filme|serie)/')
 _RE_CARD_IMG = re.compile(r'<img[^>]+src="([^"]+)"')
 _RE_CARD_META = re.compile(r'class="cv-m">(.*?)</div>', re.S)
-# Uebersichtsseiten (Startseite, Trends): jede Reihe eine <section class="rail"> mit <h2 class="rail-title">Name</h2>
-# — ueber die Section begrenzt, damit die letzte Reihe nicht bis zum Dokumentende laeuft; dazu eine Kartenliste
-# <div class="grid"> unter der Seitenueberschrift <h1 class="sec-t">Name</h1> (Trends: „Trends heute" vor den
-# Reihen; die Liste endet an der ersten Reihe bzw. am Ende von <main>, die Karten tragen eigene </div>)
+# Uebersichtsseiten (Startseite, Trends): jede Reihe eine <section class="rail"> mit <h2 class="rail-title">,
+# ueber die Section begrenzt (sonst liefe die letzte Reihe ins Dokumentende); dazu eine Kartenliste
+# <div class="grid"> unter <h1 class="sec-t">, sie endet an der ersten Reihe bzw. am Ende von <main>.
 _RE_RAIL = re.compile(r'<section class="rail">(.*?)</section>', re.S)
 _RE_RAIL_HEAD = re.compile(r'<h2 class="rail-title">(.*?)</h2>', re.S)
+_RE_RAIL_MORE = re.compile(r'<a class="rail-more" href="([^"]*)"')
 _RE_GRID = re.compile(r'<div class="grid">(.*?)(?=<section\b|</main>)', re.S)
 _RE_GRID_HEAD = re.compile(r'<h1 class="sec-t">(.*?)</h1>', re.S)
-# Seitenlage und Vorwaerts-Link der Listen: <p class="conta">… · Seite 1 von 594</p> und
-# <div class="carica">…<a href="/discover?…&amp;page=2">weitere Titel</a></div> — auf der letzten
-# Seite fehlt der Link (03.11.2026 an /serien Seite 30 und /discover?t=tv Seite 24 gemessen)
+# Seitenlage und Vorwaerts-Link der Listen: <p class="conta">… · Seite 1 von N</p> und <div class="carica">…<a
+# href="/discover?…&amp;page=2">weitere Titel</a></div> — auf der letzten Seite fehlt der Link.
 _RE_CONTA = re.compile(r'<p class="conta">(.*?)</p>', re.S)
 _RE_PAGES = re.compile(r'Seite\s*(\d+)\s*von\s*(\d+)')
 _RE_MORE = re.compile(r'<div class="carica">(.*?)</div>', re.S)
@@ -112,10 +108,18 @@ _RE_HREF = re.compile(r'href="([^"]+)"')
 # Genres im Filter der Entdecken-Seite (<select name="g">; Name und Kennung von der Seite)
 _RE_GENRE_SELECT = re.compile(r'<select[^>]*name="g"[^>]*>(.*?)</select>', re.S)
 _RE_OPTION = re.compile(r'<option[^>]*value="([^"]+)"[^>]*>([^<]+)</option>')
-# Plattform-Player der Detailseite (Film: …/movie/<imdb>, Serie: …/custom/serial/<imdb>/1/1), aufs Tag begrenzt
-_RE_IFRAME = re.compile(r'<iframe[^>]+src="(https?://[^"]+)"')
-# Poster der Detailseite: <img class="sc-poster" src="https://img.streamcloud.date/t/p/w342/…">
+# Poster der Detailseite: <img class="sc-poster" src="https://img.<Domain>/t/p/w342/…">
 _RE_DETAIL_COVER = re.compile(r'<img[^>]+class="sc-poster"[^>]+src="([^"]+)"')
+# Charts: je Reiter <label for="lmv-<k>" class="lmv-lab …">Name<i>Zahl</i></label> und die Ansicht
+# <div class="lmv-vista lmv-v-<k>"> mit Abschnitten (h2 lmv-h2); die Rangliste ist der Abschnitt mit dem Podest
+# (lmv-podio): Platz 1 bis 3 als <a class="cw"> mit Platz (fi-rang), Szenenbild und Jahr (cw-m), danach Karten.
+_RE_CHART_TAB = re.compile(r'<label for="lmv-([a-z]+)" class="lmv-lab[^"]*">(.*?)(?:<i>|</label>)', re.S)
+_RE_CHART_SEZ = re.compile(r'<section class="lmv-sez">(.*?)</section>', re.S)
+_RE_CHART_HEAD = re.compile(r'<h2 class="lmv-h2">(.*?)</h2>', re.S)
+_RE_CHART_DECO = re.compile(r'<span class="lmv-fre">.*?</span>', re.S)
+_RE_PODIUM = re.compile(r'<a class="cw" href="([^"]+)" title="([^"]*)"[^>]*>(.*?)</a>', re.S)
+_RE_PODIUM_RANK = re.compile(r'class="fi-rang"[^>]*>(\d+)<')
+_RE_PODIUM_META = re.compile(r'class="cw-m">(.*?)</span>', re.S)
 
 
 def _absoluteUrl(sUrl):
@@ -173,46 +177,69 @@ def _addCards(oGui, params, aCards):
 
 
 def _rows(sHtmlContent):
-    """Reihen einer Uebersichtsseite in Seitenreihenfolge als [(Name, Karten)]: die Reihen der Seite und die
-    Kartenliste unter der Seitenueberschrift, falls es eine gibt. Name und Einteilung kommen aus dem Markup —
-    aendert die Seite ihre Reihen, aendert sich das Menue mit. Reihen ohne Namen oder ohne Karten fallen weg
-    (kein toter Menuepunkt)."""
+    """Reihen einer Uebersichtsseite in Seitenreihenfolge als [(Name, Karten, Platz)], Name und Einteilung aus dem
+    Markup. Genre-Reihen (mehr-Link nach /genre/) fallen weg, Genre steht im Menue; eine Reihe ohne Karten im HTML
+    (nachgeladen oder mit breiten Karten) steht mit ihrem Platz unter den Reihen, ihre Titel holt _apiRow."""
     sHtmlContent = sHtmlContent or ''
     aBlocks = []
     mGrid = _RE_GRID.search(sHtmlContent)
     mHead = _RE_GRID_HEAD.search(sHtmlContent)
     if mGrid and mHead and mHead.start() < mGrid.start():
-        aBlocks.append((mGrid.start(), mHead.group(1), mGrid.group(1)))
-    for mRail in _RE_RAIL.finditer(sHtmlContent):
+        aBlocks.append((mGrid.start(), mHead.group(1), mGrid.group(1), None))
+    for iRail, mRail in enumerate(_RE_RAIL.finditer(sHtmlContent)):
         mRailHead = _RE_RAIL_HEAD.search(mRail.group(1))
-        if mRailHead:
-            aBlocks.append((mRail.start(), mRailHead.group(1), mRail.group(1)))
+        mMore = _RE_RAIL_MORE.search(mRail.group(1))
+        if mRailHead and not (mMore and mMore.group(1).startswith('/genre/')):
+            aBlocks.append((mRail.start(), mRailHead.group(1), mRail.group(1), iRail))
     aRows = []
-    for iPos, sHead, sBlock in sorted(aBlocks, key=lambda b: b[0]):
+    for iPos, sHead, sBlock, iRail in sorted(aBlocks, key=lambda b: b[0]):
         sLabel = cUtil.unescape(cUtil.removeHtmlTags(sHead)).strip()
         aCards = _cards(sBlock)
-        if sLabel and aCards:
-            aRows.append((sLabel, aCards))
+        if sLabel and (aCards or iRail is not None):
+            aRows.append((sLabel, aCards, iRail))
     return aRows
 
 
+def _apiRow(iRail, sLabel):
+    """Titel einer Reihe ohne Karten im HTML ueber die Schnittstelle der Seite, als Karten wie _cards; nur wenn die
+    Antwort dieselbe Reihe nennt. Das Jahr wie auf der Karte aus deren Zeile (sotto; Serien je nach Seite mit Jahr
+    oder „N Staffeln"), sonst truege derselbe Titel hier eine andere Adresse als in den Listen."""
+    if iRail is None:
+        return []
+    aData = cRequestHandler(URL_ROW_API % iRail).requestJson()
+    if not isinstance(aData, dict) or str(aData.get('titolo') or '').strip() != sLabel:
+        return []
+    aCards, aSeen = [], set()
+    for item in aData.get('items') or []:
+        if not isinstance(item, dict):
+            continue
+        sHref = str(item.get('href') or '')
+        mType = _RE_CARD_TYPE.match(sHref)
+        sName = str(item.get('title') or '').strip()
+        if not mType or not sName or _absoluteUrl(sHref) in aSeen:
+            continue
+        aSeen.add(_absoluteUrl(sHref))
+        mYear = re.search(r'\b(\d{4})\b', str(item.get('sotto') or ''))
+        aCards.append((_absoluteUrl(sHref), sName, str(item.get('poster') or ''), mYear.group(1) if mYear else '',
+                       str(item.get('voto') or '').replace(',', '.'), mType.group(1) == 'serie'))
+    return aCards
+
+
 def showRows():
-    """Uebersichtsseite (Startseite, Trends): je Reihe der Seite ein Ordner, so wie die Seite sie im HTML liefert
-    (03.11.2026 Startseite: Kinofilme, Neu: Filme, Neu: Serien, Beliebte Filme mit je 20 Titeln — Beliebte Serien
-    und die Genre-Reihen laedt die Seite erst im Browser per Skript nach, sie stehen leer im HTML und fallen weg;
-    Trends: Trends heute, Beliebt in Deutschland, Trends der Woche)."""
+    """Uebersichtsseite (Startseite, Trends): je Reihe der Seite ein Ordner, auch fuer die Reihen ohne Karten im HTML
+    (deren Titel holt showRowEntries)."""
     params = ParameterHandler()
     sUrl = params.getValue('sUrl')
     aRows = _rows(cRequestHandler(_requestUrl(sUrl)).request())
     if not aRows:
         cGui().showInfo()
         return
-    for sLabel, aCards in aRows:
+    for sLabel, aCards, iRail in aRows:
         params = ParameterHandler()
         params.setParam('sUrl', sUrl)
         params.setParam('sRow', sLabel)
         oGuiElement = cGuiElement(sLabel, SITE_IDENTIFIER, 'showRowEntries')
-        if aCards[0][2]:
+        if aCards and aCards[0][2]:
             oGuiElement.setThumbnail(aCards[0][2])
         cGui().addFolder(oGuiElement, params)
     cGui().setEndOfDirectory()
@@ -225,9 +252,9 @@ def showRowEntries():
     sUrl = params.getValue('sUrl')
     sRow = params.getValue('sRow')
     aCards = []
-    for sLabel, aRowCards in _rows(cRequestHandler(_requestUrl(sUrl)).request()):
+    for sLabel, aRowCards, iRail in _rows(cRequestHandler(_requestUrl(sUrl)).request()):
         if sLabel == sRow:
-            aCards = aRowCards
+            aCards = aRowCards or _apiRow(iRail, sLabel)
             break
     if not aCards:
         cGui().showInfo()
@@ -239,9 +266,118 @@ def showRowEntries():
     cGui().setEndOfDirectory()
 
 
+def _chartLists(sHtmlContent):
+    """Listen der Charts-Seite in Seitenfolge als [(Reiter, Reitername, Abschnitt, Rangliste?, Block)]: je Reiter
+    (Alles, Filme, Serien) seine Abschnitte; die Rangliste ist der Abschnitt mit dem Podest."""
+    sHtmlContent = sHtmlContent or ''
+    aLists = []
+    for sTab, sTabName in _RE_CHART_TAB.findall(sHtmlContent):
+        sTabName = cUtil.unescape(cUtil.removeHtmlTags(sTabName)).strip()
+        mView = re.search(r'<div class="lmv-vista lmv-v-%s">(.*?)(?=<div class="lmv-vista |</main>)' % re.escape(sTab),
+                          sHtmlContent, re.S)
+        if not sTabName or not mView:
+            continue
+        for sBlock in _RE_CHART_SEZ.findall(mView.group(1)):
+            mHead = _RE_CHART_HEAD.search(sBlock)
+            sSez = cUtil.unescape(cUtil.removeHtmlTags(_RE_CHART_DECO.sub('', mHead.group(1)))).strip() if mHead else ''
+            if sSez:
+                aLists.append((sTab, sTabName, sSez, 'lmv-podio' in sBlock, sBlock))
+    return aLists
+
+
+def _chartCards(sBlock, dPageCards, bCover=False):
+    """Karten eines Charts-Abschnitts in Platzfolge wie _cards: erst das Podest, dann die Karten. Ein Podestplatz nimmt
+    die Karte derselben Adresse von der Seite (dPageCards); fehlt sie, mit bCover das Poster der Detailseite (das
+    Podest zeigt ein Szenenbild, die Adresse waere eine andere als in den Listen), sonst das Szenenbild."""
+    aPodium, aMissing = [], []
+    for sHref, sTitle, sInner in _RE_PODIUM.findall(sBlock):
+        sHref = cUtil.unescape(sHref)
+        mType = _RE_CARD_TYPE.match(sHref)
+        sName = cUtil.unescape(sTitle).strip()
+        if not mType or not sName:
+            continue
+        sUrl = _absoluteUrl(sHref)
+        mRank = _RE_PODIUM_RANK.search(sInner)
+        if sUrl in dPageCards:
+            aCard = dPageCards[sUrl]
+        else:
+            mImg = _RE_CARD_IMG.search(sInner)
+            mMeta = _RE_PODIUM_META.search(sInner)
+            sMeta = cUtil.removeHtmlTags(mMeta.group(1)) if mMeta else ''
+            mYear = re.search(r'\b(\d{4})\b', sMeta)
+            aCard = (sUrl, sName, _absoluteUrl(cUtil.unescape(mImg.group(1))) if mImg else '',
+                     mYear.group(1) if mYear else '', '', mType.group(1) == 'serie')
+            aMissing.append(len(aPodium))
+        aPodium.append((int(mRank.group(1)) if mRank else 99, len(aPodium), aCard))
+    if bCover and aMissing:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(aMissing)) as oPool:
+            aCovers = list(oPool.map(lambda sUrl: _detailCover(cRequestHandler(_requestUrl(sUrl)).request()),
+                                     [aPodium[i][2][0] for i in aMissing]))
+        for i, sCover in zip(aMissing, aCovers):
+            if sCover:
+                iRank, iPos, aCard = aPodium[i]
+                aPodium[i] = (iRank, iPos, aCard[:2] + (sCover,) + aCard[3:])
+    aCards = [c for iRank, iPos, c in sorted(aPodium)]
+    aSeen = set(c[0] for c in aCards)
+    for aCard in _cards(sBlock):
+        if aCard[0] not in aSeen:
+            aSeen.add(aCard[0])
+            aCards.append(aCard)
+    return aCards
+
+
+def showCharts():
+    """Charts: je Reiter der Seite (Alles, Filme, Serien) ein Ordner mit der Rangliste, danach die weiteren
+    Abschnitte der Reiter (Groesster Sprung) als Ordner „Abschnitt (Reiter)"."""
+    params = ParameterHandler()
+    sUrl = params.getValue('sUrl')
+    sHtmlContent = cRequestHandler(_requestUrl(sUrl)).request()
+    dPageCards = dict((c[0], c) for c in _cards(sHtmlContent))
+    iShown = 0
+    for sTab, sTabName, sSez, bRank, sBlock in sorted(_chartLists(sHtmlContent), key=lambda aList: not aList[3]):
+        aCards = _chartCards(sBlock, dPageCards)
+        if not aCards:
+            continue
+        params = ParameterHandler()
+        params.setParam('sUrl', sUrl)
+        params.setParam('sTab', sTab)
+        params.setParam('sSez', sSez)
+        oGuiElement = cGuiElement(sTabName if bRank else '%s (%s)' % (sSez, sTabName), SITE_IDENTIFIER,
+                                  'showChartEntries')
+        if aCards[0][2]:
+            oGuiElement.setThumbnail(aCards[0][2])
+        cGui().addFolder(oGuiElement, params)
+        iShown += 1
+    if not iShown:
+        cGui().showInfo()
+        return
+    cGui().setEndOfDirectory()
+
+
+def showChartEntries():
+    """Die Titel EINER Liste der Charts-Seite (Reiter und Abschnitt); die Seite kommt aus dem Cache."""
+    params = ParameterHandler()
+    sHtmlContent = cRequestHandler(_requestUrl(params.getValue('sUrl'))).request()
+    aCards = []
+    for sTab, sTabName, sSez, bRank, sBlock in _chartLists(sHtmlContent):
+        if sTab == params.getValue('sTab') and sSez == params.getValue('sSez'):
+            aCards = _chartCards(sBlock, dict((c[0], c) for c in _cards(sHtmlContent)), True)
+            break
+    if not aCards:
+        cGui().showInfo()
+        return
+    params.setParam('sUrl', '')
+    params.setParam('sTab', '')
+    params.setParam('sSez', '')
+    _addCards(cGui(), params, aCards)
+    cGui().setView('tvshows' if all(c[5] for c in aCards) else 'movies')
+    cGui().setEndOfDirectory()
+
+
 def showGenre():
-    """Genres aus dem Filter der Entdecken-Seite (03.11.2026: 26 Genres, „Alle Genres" ohne Kennung faellt weg), je Genre die Liste ueber
-    /discover — neueste zuerst wie die Genre-Seiten der Seite, aber mit Seitenlage."""
+    """Genres aus dem Filter der Entdecken-Seite („Alle Genres" ohne Kennung faellt weg), je Genre die Liste ueber
+    /discover — neueste zuerst wie die Genre-Seiten der Seite, aber mit Seitenlage.
+    """
     sHtmlContent = cRequestHandler(URL_DISCOVER).request()
     mSelect = _RE_GENRE_SELECT.search(sHtmlContent or '')
     aGenres = _RE_OPTION.findall(mSelect.group(1)) if mSelect else []
@@ -265,9 +401,8 @@ def showYearSearch():
         sYear = str(cGui().showNumpad(numPadTitle=cConfig().getLocalizedString(30563)) or '').strip()
         if not sYear:
             return
-        # Die Seite fuehrt Jahresseiten von 1900 bis zwei Jahre voraus, davor und danach 404 (03.11.2026: 1899 und
-        # 2029); zwei Jahre voraus steht dort noch nichts (2028: 0 Titel, 2027: 1) — erlaubt bis ein Jahr voraus.
-        # Eine verworfene Eingabe wird gemeldet statt im Fehlerfenster mit der Adresse zu enden.
+        # Die Seite fuehrt Jahresseiten ab 1900 bis zwei Jahre voraus (davor und danach 404), zwei Jahre voraus steht
+        # noch nichts: erlaubt bis ein Jahr voraus. Eine verworfene Eingabe wird gemeldet (kein Fehlerfenster).
         if not sYear.isdigit() or len(sYear) != 4 or not 1900 <= int(sYear) <= time.localtime().tm_year + 1:
             cGui().showInfo('xStream', cConfig().getLocalizedString(30563))
             return
@@ -299,11 +434,10 @@ def _pages(sHtmlContent):
 
 
 def _nextUrl(sHtmlContent):
-    """Volle Adresse der Folgeseite aus dem Vorwaerts-Link „weitere Titel", sonst ''.
-
-    Die Seite bietet den Link auch auf der letzten Seite an, wenn die Zahl der Titel genau ein Vielfaches von 60
-    ist (03.11.2026: Musik 840 Titel, „Seite 14 von 14" mit Link auf eine leere Seite 15) — deshalb gilt der Link
-    nur, solange die Zaehlzeile derselben Antwort eine weitere Seite nennt (ohne Zaehlzeile allein der Link)."""
+    """Volle Adresse der Folgeseite aus dem Vorwaerts-Link „weitere Titel", sonst ''. Ist die Zahl der Titel ein
+    Vielfaches von 60, bietet die Seite den Link auch auf der letzten Seite an (leere Folgeseite) — deshalb gilt er nur,
+    solange die Zaehlzeile derselben Antwort eine weitere Seite nennt (ohne Zaehlzeile allein der Link).
+    """
     iPage, iLast = _pages(sHtmlContent)
     if iLast and iPage >= iLast:
         return ''
@@ -368,11 +502,10 @@ def _detailCover(sHtmlContent):
 
 
 def showSeasons():
-    """Staffel-Ebene: die Serien kommen allein ueber die Plattform-API (resolveMeinecloudSerial, die
-    IMDb-ID liest platformImdbId aus dem Plattform-Player der Detailseite, auch die verlaengerten IDs).
-    Bei genau einer Staffel wird die Ordner-Ebene
-    uebersprungen (direkt in die Episoden, HTML und Plattform-Folgen werden durchgereicht — kein
-    zweiter Abruf)."""
+    """Staffel-Ebene: die Serien kommen allein ueber die Plattform-API (resolveDevideosrcSerial; die IMDb-ID liest
+    platformImdbId aus dem Plattform-Player der Detailseite). Bei genau einer Staffel direkt in die Episoden, HTML
+    und Plattform-Folgen werden durchgereicht (kein zweiter Abruf).
+    """
     params = ParameterHandler()
     entryUrl = params.getValue('entryUrl')
     sName = params.getValue('sName') if params.exist('sName') else ''
@@ -384,18 +517,18 @@ def showSeasons():
         sThumbnail = _detailCover(sHtmlContent)
         if sThumbnail:
             params.setParam('sThumbnail', sThumbnail)
-    aMc = []
+    aDevideosrc = []
     sImdbId = platformImdbId(sHtmlContent)
     if sImdbId:
-        aMc = resolveMeinecloudSerial(sImdbId, referer=entryUrl, siteHtml=sHtmlContent)
-    seasons = sorted(set(ep['season'] for ep in aMc))
+        aDevideosrc = resolveDevideosrcSerial(sImdbId, referer=entryUrl, siteHtml=sHtmlContent)
+    seasons = sorted(set(ep['season'] for ep in aDevideosrc))
     if not seasons:
         cGui().showInfo()
         return
 
     # Nur eine Staffel: Ordner-Ebene sparen, direkt in die Episoden.
     if len(seasons) == 1:
-        showEpisodes(staffel=seasons[0], htmlContent=sHtmlContent, mcEpisodes=aMc)
+        showEpisodes(staffel=seasons[0], htmlContent=sHtmlContent, devideosrcEpisodes=aDevideosrc)
         return
 
     for iSeason in seasons:
@@ -412,22 +545,22 @@ def showSeasons():
     cGui().setEndOfDirectory()
 
 
-def showEpisodes(staffel=None, htmlContent=None, mcEpisodes=None):
+def showEpisodes(staffel=None, htmlContent=None, devideosrcEpisodes=None):
     params = ParameterHandler()
     entryUrl = params.getValue('entryUrl')
     sTVShowTitle = params.getValue('sName') if params.exist('sName') else ''
     sThumbnail = params.getValue('sThumbnail')
-    # staffel/htmlContent/mcEpisodes reicht showSeasons durch (eine Staffel), sonst kommt die Staffel
+    # staffel/htmlContent/devideosrcEpisodes reicht showSeasons durch (eine Staffel), sonst kommt die Staffel
     # aus dem Parameter (Klick auf einen Staffel-Ordner = eigener Aufruf, die Plattform wird neu gefragt)
     if staffel is None and params.exist('staffel'):
         staffel = params.getValue('staffel')
     sStaffel = str(staffel) if staffel is not None else None
     sHtmlContent = htmlContent if htmlContent is not None else cRequestHandler(_requestUrl(entryUrl)).request()
-    if mcEpisodes is not None:
-        aEpisodes = list(mcEpisodes)
+    if devideosrcEpisodes is not None:
+        aEpisodes = list(devideosrcEpisodes)
     else:
         sImdbId = platformImdbId(sHtmlContent)
-        aEpisodes = resolveMeinecloudSerial(sImdbId, referer=entryUrl, siteHtml=sHtmlContent) if sImdbId else []
+        aEpisodes = resolveDevideosrcSerial(sImdbId, referer=entryUrl, siteHtml=sHtmlContent) if sImdbId else []
     if sStaffel is not None:
         aEpisodes = [ep for ep in aEpisodes if str(ep['season']) == sStaffel]
     if not aEpisodes:
@@ -451,7 +584,7 @@ def showEpisodes(staffel=None, htmlContent=None, mcEpisodes=None):
         params.setParam('entryUrl', entryUrl)
         # alle Quellen der Folge mitgeben (ein Parameter, packSourceUrls), damit showHosters() ohne
         # weiteren Abruf aufloest
-        params.setParam('meinecloud_url', packSourceUrls(ep['urls']))
+        params.setParam('devideosrc_url', packSourceUrls(ep['urls']))
         cGui().addFolder(oGuiElement, params, False, total)
     cGui().setView('episodes')
     cGui().setEndOfDirectory()
@@ -463,13 +596,13 @@ def showHosters():
     hosters = []
     params = ParameterHandler()
     sUrl = params.getValue('entryUrl')
-    sMeinecloudUrl = params.getValue('meinecloud_url') if params.exist('meinecloud_url') else ''
+    sDevideosrcUrls = params.getValue('devideosrc_url') if params.exist('devideosrc_url') else ''
 
     # Folge: die Adressen kommen direkt aus showEpisodes (alle Quellen der Folge in einem Parameter,
     # unpackSourceUrls), kein Abruf der Seite noetig
-    if sMeinecloudUrl:
-        for sMcUrl in unpackSourceUrls(sMeinecloudUrl):
-            _fixedUrl = ('https:' + sMcUrl) if sMcUrl.startswith('//') else sMcUrl
+    if sDevideosrcUrls:
+        for sDevideosrcUrl in unpackSourceUrls(sDevideosrcUrls):
+            _fixedUrl = ('https:' + sDevideosrcUrl) if sDevideosrcUrl.startswith('//') else sDevideosrcUrl
             sName = cParser.urlparse(_fixedUrl).split('.')[0].strip()
             if not cConfig().isBlockedHoster(sName)[0]:
                 hosters.append({'link': _fixedUrl, 'name': sName, 'displayedName': sName})
@@ -477,13 +610,13 @@ def showHosters():
             hosters.append('getHosterUrl')
         return hosters
 
-    # Film: das Plattform-iframe der Detailseite; Laden und Aufloesen macht resolveMeinecloud() zentral
-    # (Token-Seite plus JSON-API der Plattform, ohne Cache)
+    # Film: die Plattform-Adresse der Detailseite (platformMovieUrl im Wrapper, hier das Player-iframe …/movie/<imdb>);
+    # Laden und Aufloesen macht resolveDevideosrc() zentral (Token-Seite plus JSON-API der Plattform, ohne Cache)
     sHtmlContent = cRequestHandler(_requestUrl(sUrl), caching=False).request()
-    aPlatform = [s for s in _RE_IFRAME.findall(sHtmlContent or '') if isPlatformUrl(s)]
-    if aPlatform:
-        for sHosterUrl in expandHosterList(aPlatform[:1], referer=URL_MAIN):
-            hoster = buildHosterFromUrl(sHosterUrl, sQuality='720', includeQualitySuffix=True)
+    sPlatform = platformMovieUrl(sHtmlContent)
+    if sPlatform:
+        for sHosterUrl in expandHosterList([sPlatform], referer=URL_MAIN):
+            hoster = buildHosterFromUrl(sHosterUrl)
             if hoster:
                 hosters.append(hoster)
     if hosters:

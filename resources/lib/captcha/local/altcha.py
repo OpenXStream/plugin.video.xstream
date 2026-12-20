@@ -1,15 +1,9 @@
 # -*- coding: utf-8 -*-
 # Python 3
 #
-# Altcha-Loeser (Proof-of-Work): die Seite liefert eine Challenge, der Client
-# rechnet die Loesung und schickt sie als Formularfeld zurueck. Teil des Pakets
-# resources.lib.captcha.local (Fassade in __init__.py), verschoben aus dem
-# frueheren Sammelmodul — Rechenkern unveraendert.
-# QUELLE der Rechenwege und Antwortformen: die offizielle Bibliothek
-# https://github.com/altcha-org/altcha-lib (v1: solveChallenge in v1/index,
-# v2: v2/algorithms/sha und pbkdf2) — altcha-lib 2.6.0 und Widget altcha 3.3.0,
-# gelesen 14.10.2026; beide Formen am 13.10.2026 mit createChallenge und
-# verifySolution der Bibliothek gegengerechnet.
+# Altcha-Loeser (Proof-of-Work): die Seite liefert eine Challenge, der Client rechnet die Loesung und schickt sie als
+# Formularfeld zurueck (Paket resources.lib.captcha.local, Fassade in __init__.py). Quelle der Rechenwege und
+# Antwortformen: die offizielle Bibliothek https://github.com/altcha-org/altcha-lib (v1/index, v2/algorithms).
 import base64
 import hashlib
 import json
@@ -21,66 +15,32 @@ from resources.lib.handler.requestHandler import cRequestHandler
 from resources.lib.logger import logger
 from resources.lib.captcha.local import local_ready
 
-# Vorgabe fuer maxnumber, wenn die Seite keinen Wert nennt — die Vorgabe der
-# Altcha-Bibliothek selbst (DEFAULT_MAX_NUMBER = 1e6 in v1/index, 2.6.0,
-# gelesen 14.10.2026). Nennt die Seite einen Wert (serienstream 09/2026:
-# 100000), gilt der; einen Deckel gibt es bewusst nicht: die einzige Bremse ist
-# die Zeitgrenze, und die passt sich dem Geraet an — ein schneller Rechner
-# schafft in derselben Zeit mehr als ein Fire Stick, ein fester Deckel haette
-# ihn nur ausgebremst (so entschieden am 10.09.2026: „Deckel raus, nur Zeitgrenze reicht").
+# Vorgabe fuer maxnumber, wenn die Seite keinen Wert nennt: die der Altcha-Bibliothek (DEFAULT_MAX_NUMBER in v1/index).
+# Einen Deckel gibt es bewusst nicht: die einzige Bremse ist die Zeitgrenze, und die passt sich dem Geraet an (ein
+# schneller Rechner schafft in derselben Zeit mehr, ein fester Deckel haette ihn nur ausgebremst).
 ALTCHA_DEFAULT_MAX_NUMBER = 1000000
-# Zeitgrenze fuer die Suche: laenger als das soll kein Klick warten. Zur
-# Einordnung: 100.000 SHA-256 dauern hier rund 0,1 s, auf einem schwachen
-# Android-Geraet grob eine Sekunde; ein PBKDF2-Versuch mit cost 10000 kostet
-# rund 4 ms, bei keyPrefix "00" sind im Mittel 256 Versuche noetig.
+# Zeitgrenze fuer die Suche: laenger als das soll kein Klick warten.
 ALTCHA_TIME_LIMIT = 30
-# Rechenarten der v1-Form (Hash ueber salt + Zahl), Digest aus dem Namen. Die
-# Altcha-Bibliothek nennt SHA-1, SHA-256 und SHA-512 (Typ Algorithm in v1/types)
-# und rechnet auch SHA-384 (hash() reicht den Namen an crypto.subtle durch), das
-# Widget nimmt SHA-256, SHA-384 und SHA-512 (Enum in altcha 3.3.0) — zusammen
-# diese vier, mehr kennt die alte Form nicht (gelesen 14.10.2026); serienstream
-# nutzt SHA-256.
+# Rechenarten der v1-Form (Hash ueber salt + Zahl), Digest aus dem Namen: die Bibliothek nennt SHA-1, SHA-256 und
+# SHA-512 und rechnet auch SHA-384, das Widget nimmt SHA-256, SHA-384 und SHA-512; mehr kennt die alte Form nicht.
 ALTCHA_V1_DIGESTS = {'SHA-1': 'sha1', 'SHA-256': 'sha256', 'SHA-384': 'sha384', 'SHA-512': 'sha512'}
-# Rechenarten der v2-Form, die hier gerechnet werden, mit dem Digest aus dem
-# Namen: PBKDF2 (Schluesselableitung ueber hashlib.pbkdf2_hmac) und iteriertes
-# SHA (Digest ueber salt + Passwort, `cost`-mal, am Ende auf keyLength gekuerzt)
-# — derselbe Weg, nur der Hash wechselt. Nicht gerechnet: SCRYPT (speicher- und
-# zeitintensiv, ohne echten Server nicht belegbar), ARGON2ID (nicht in Kodis
-# Python) und die Zusatzpruefungen (aufgezeichnete Eingaben, Bild-/Audio-Code,
-# keine Rechenaufgabe) — sie landen mit Logzeile im Rueckweg ''.
+# Rechenarten der v2-Form mit dem Digest aus dem Namen: PBKDF2 (hashlib.pbkdf2_hmac) und iteriertes SHA.
+# Nicht gerechnet: SCRYPT (ohne echten Server nicht belegbar), ARGON2ID (nicht in Kodis Python) und die
+# Zusatzpruefungen (keine Rechenaufgabe); sie landen mit Logzeile im Rueckweg ''.
 ALTCHA_V2_DIGESTS = {'SHA-256': 'sha256', 'SHA-384': 'sha384', 'SHA-512': 'sha512',
                      'PBKDF2/SHA-256': 'sha256', 'PBKDF2/SHA-384': 'sha384', 'PBKDF2/SHA-512': 'sha512'}
 
 
 def solve_altcha(sChallengeUrl, sReferer=''):
-    """Altcha-Challenge holen, rechnen, Antwort als base64-JSON liefern.
-
-    Ablauf wie im Altcha-Widget: GET auf die Challenge-Adresse liefert die
-    Challenge als JSON, die Form entscheidet den Rechenweg. v1 (flach):
-    gesucht wird die Zahl n, fuer die Hash(salt + n) gleich challenge ist,
-    die Antwort ist das base64-kodierte JSON mit algorithm, challenge, number,
-    salt, signature und took. v2 (`parameters`): gesucht wird der Zaehler,
-    dessen abgeleiteter Schluessel (PBKDF2 oder iteriertes SHA) mit keyPrefix
-    beginnt, die Antwort ist das base64-kodierte JSON aus challenge und
-    solution — jeweils genau die Form, die das Widget in sein verstecktes Feld
-    schreibt. Die Signatur wird unveraendert zurueckgegeben, sie prueft der
-    Server.
-
-    Args:
-        sChallengeUrl (str): Adresse, die die Challenge liefert
-        sReferer (str): Seite, auf der das Widget steht (Referer-Header)
-
-    Returns:
-        str: die Antwort fuers Formularfeld oder '' — der Aufrufer entscheidet,
-             ob er ohne das Feld weitermacht
+    """Altcha-Challenge holen (GET, Referer sReferer), rechnen und die Antwort fuers Formularfeld als base64-JSON
+    liefern, genau in der Form, die das Widget in sein verstecktes Feld schreibt; die Signatur geht unveraendert zurueck
+    (sie prueft der Server). Sonst '': der Aufrufer entscheidet, ob er ohne das Feld weitermacht.
     """
     if not local_ready():
         return ''
 
-    # caching=False: jede Challenge gilt genau einmal (Salt mit Ablauf).
-    # ignoreErrors=True: ein Fehler hier bekommt kein eigenes Fenster — der
-    # Aufrufer fuehrt den Ablauf ohne das Feld fort und meldet selbst, wenn
-    # die Seite die Antwort nicht annimmt.
+    # caching=False: jede Challenge gilt genau einmal (Salt mit Ablauf). ignoreErrors=True: kein eigenes Fenster, der
+    # Aufrufer macht ohne das Feld weiter und meldet selbst, wenn die Seite die Antwort nicht annimmt.
     oRequest = cRequestHandler(sChallengeUrl, caching=False, ignoreErrors=True)
     oRequest.addHeaderEntry('Accept', 'application/json')
     if sReferer:
@@ -133,21 +93,13 @@ def _solve_altcha_v1(jChallenge):
 
 def _solve_altcha_v2(jChallenge):
     """v2: der Zaehler, dessen abgeleiteter Schluessel mit keyPrefix beginnt, Antwort als base64-JSON oder ''.
-
-    Rechnung wie in der Altcha-Bibliothek: Passwort = nonce + Zaehler (4 Byte,
-    big-endian); Schluessel = PBKDF2(Passwort, salt, cost, keyLength) bzw. bei
-    iteriertem SHA der Digest ueber salt + Passwort, `cost`-mal ueber den vollen
-    Digest, am Ende auf keyLength gekuerzt — Digest jeweils aus dem Namen der
-    Rechenart; passt, wenn der Schluessel (hex) mit keyPrefix beginnt. Die
-    Antwort traegt die Challenge unveraendert (parameters und signature) plus
-    solution (counter, derivedKey, time).
+    Rechnung wie in der Altcha-Bibliothek: Passwort = nonce + Zaehler (4 Byte, big-endian), Schluessel = PBKDF2 bzw.
+    iteriertes SHA (Digest ueber salt + Passwort, `cost`-mal, auf keyLength gekuerzt); Challenge geht unveraendert mit.
     """
     dParams = jChallenge['parameters']
     sAlgorithm = str(dParams.get('algorithm', ''))
-    # Zusatzpruefungen des Widgets — aufgezeichnete Eingaben (his = Human
-    # Interaction Signature, das Widget 3.3.0 schickt sie an his.url) und der
-    # Bild-/Audio-Code (codeChallenge) — sind keine Rechenaufgabe; ohne sie
-    # wuerde der Server die Loesung ablehnen, also gleich mit Logzeile raus.
+    # Zusatzpruefungen des Widgets (his = aufgezeichnete Eingaben, codeChallenge = Bild-/Audio-Code) sind keine
+    # Rechenaufgabe; ohne sie wuerde der Server die Loesung ablehnen, also gleich mit Logzeile raus.
     for sExtra in ('his', 'codeChallenge'):
         if sExtra in jChallenge or sExtra in dParams:
             logger.error('Altcha v2: Zusatzpruefung %s nicht unterstuetzt' % sExtra)

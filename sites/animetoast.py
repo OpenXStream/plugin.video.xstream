@@ -1,41 +1,13 @@
 # -*- coding: utf-8 -*-
-# AnimeToast - Anime-Streaming (Ger Dub / Ger Sub)
-#
-# Die Seite hat keine einheitliche Serienstruktur. showSeasons() erkennt DREI
-# Seitentypen, in dieser Reihenfolge (Merkmale und Fallen stehen an den Funktionen):
-#   1 Block  Hoster-Tabs mit S-Raster ("S1:E01-E20", ...), z.B. Bleach. Der S-Button
-#            (?link=N) ist eine Block-Seite, deren #player-embed auf einen Arc-Post
-#            mit den Einzelfolgen zeigt; erst die Folge traegt im #player-embed die
-#            echte Hoster-URL -> ResolveURL. Ein Arc kann MEHRERE Staffeln in einem
-#            Tab halten (One Piece Dub: 22 Staffeln in 7 Arcs); der S-Button zeigt dann
-#            mitten hinein, _arcButtons() schneidet den Bereich der Staffel aus.
-#            Serie -> Staffel -> Hoster -> Folgen -> Stream
-#            (showSeasonHosters -> showEpisodes Fall A/B/C -> showHosters)
-#   2 AJAX   simple-iframe-player: keine Buttons im HTML, Folgen und Hoster-URL
-#            kommen per POST an admin-ajax.php, "Server" = Hoster.
-#            Serie -> Server -> Folgen -> Stream (showAjaxServers/-Episodes/-Stream)
-#   3 Lain   Hoster-Tabs tragen die Folgen-Buttons direkt, ?link=N rendert den
-#            Embed server-seitig. Serie -> Hoster -> Folgen -> Stream
-#            (showEpisodes ueber hosterTab -> showHosters). Sonderfall Range-Gateway:
-#            ein "Ep.1-25"-Button, dessen Embed auf einen Arc-Post mit den Einzelfolgen
-#            verweist. Steht er ALLEIN im Tab (Code Geass), werden die Arc-Folgen direkt
-#            eingesetzt; steht er NEBEN anderen Buttons (One Piece: S-Block, Range und
-#            Einzelfolgen in einem Tab), wird er ein Ordner auf den Block-Weg (Fall A).
-#
-# Hinter einem Range-Button liegt nicht immer ein Arc-Post: die Seite verlinkt dort auch
-# Ordner-Seiten eines Hosters und Kurzlinks, aus denen nie ein Stream wird, und ganze
-# Tabs gehoeren Hostern, die es nicht mehr gibt. Solche Tabs blendet _deadTabs() aus —
-# entschieden wird ueber ResolveURL (nimmt es die Adresse?), nicht ueber eine Liste.
-#
-# Eine Staffelebene im Kodi-Sinn gibt es nicht: bei Typ 1 ist sie das S-Raster,
-# sonst die Hoster-Auswahl — deshalb nirgends setSeason().
+# AnimeToast (Ger Dub / Ger Sub) ohne einheitliche Serienstruktur: showSeasons() erkennt drei Seitentypen — Block
+# (S-Raster, Arc-Posts mit den Einzelfolgen), AJAX (Folgen und Hoster per admin-ajax.php) und Lain (Folgen-Buttons
+# im Hoster-Tab); Einzelheiten an den Funktionen. Keine Staffelebene im Kodi-Sinn, deshalb nirgends setSeason().
 
 import re
 import ast
 import json
 import concurrent.futures
 import xbmcgui
-import resolveurl as resolver
 
 from resources.lib.handler.parameterHandler import ParameterHandler
 from resources.lib.handler.requestHandler import cRequestHandler
@@ -43,6 +15,7 @@ from resources.lib.logger import logger
 from resources.lib.gui.guiElement import cGuiElement
 from resources.lib.config import cConfig
 from resources.lib.gui.gui import cGui
+from resources.lib.tools import cParser
 
 from urllib.parse import quote as _quote, quote_plus as _quotePlus
 
@@ -65,9 +38,8 @@ if cConfig().getSetting('global_search_' + SITE_IDENTIFIER) == 'false':
 # Domain Abfrage (Default ohne www; den echten Host mit/ohne www traegt der
 # domainCheck selbst ein, er folgt dem Redirect und speichert die Domain).
 DOMAIN = cConfig().getSetting('plugin_' + SITE_IDENTIFIER + '.domain', 'animetoast.cc')
-# Treffer je Suchseite ueber die REST-API. 50 statt 20: die Antwort ist mit
-# 21 KB kaum groesser, spart aber eine Folgeseite und einen Abruf (gemessen
-# 1,20 s gegen 1,78 s). Die API deckelt bei 100.
+# Treffer je Suchseite ueber die REST-API: 50 statt 20 spart eine Folgeseite und einen Abruf bei kaum
+# groesserer Antwort. Die API deckelt bei 100.
 API_PER_PAGE = 50
 STATUS = cConfig().getSetting('plugin_' + SITE_IDENTIFIER + '_status')
 ACTIVE = cConfig().getSetting('plugin_' + SITE_IDENTIFIER)
@@ -85,14 +57,15 @@ URL_LATEST = URL_MAIN + 'latest-uploads/'
 # Listing mit Thumb (Startseite, Latest, Season-Archiv; HTML-Suche nur als Fallback
 # zur API): Poster-Anchor + img -> (url, titel, thumb)
 _RE_ENTRY = re.compile(
-    r'<a\s+href="(https?://[^/"]*%s/[a-z0-9][a-z0-9-]+/)"\s+title="([^"]+)">\s*<img[^>]+src="([^"]+)"' % _BASE_RE)
+    # '%' und '_' im Pfad wie beim A-Z-Index: Titel mit Sonderzeichen stehen kodiert in der Adresse ("Ranma ½")
+    r'<a\s+href="(https?://[^/"]*%s/[a-z0-9][a-z0-9%%_-]+/)"\s+title="([^"]+)">\s*<img[^>]+src="([^"]+)"' % _BASE_RE)
+# Abschnitte der Startseite: Kopf <div class="smart-box-head"><h2>Name</h2>, ein Abschnitt reicht bis zum naechsten Kopf
+_RE_SECTION_HEAD = re.compile(r'<div class="smart-box-head"[^>]*>\s*<h2[^>]*>\s*([^<]+?)\s*</h2>')
 # A-Z-Index: flaches <li><a href="SLUG/">Titel</a>
 _RE_AZ = re.compile(
-    # Der Pfad darf neben Kleinbuchstaben/Ziffern/Bindestrich auch '%' und '_' tragen:
-    # Titel mit Sonderzeichen stehen URL-kodiert in der Adresse ("C³" wird zu "c%c2%b3",
-    # ebenso ∞ ♥ ★ ½ Ψ), und ein Titel fuehrt einen Unterstrich ("D_Cide Traumerei").
-    # Ohne die beiden Zeichen fielen sie stumm aus dem Index — beim Bau 24 im Sub-,
-    # 5 im Dub-Index, am 14.10.2026 26 und 6.
+    # Der Pfad darf neben Kleinbuchstaben/Ziffern/Bindestrich auch '%' und '_' tragen: Titel mit Sonderzeichen stehen
+    # URL-kodiert in der Adresse ("C³" wird zu "c%c2%b3"), und ein Titel fuehrt einen Unterstrich ("D_Cide Traumerei")
+    # — ohne die beiden Zeichen fielen sie stumm aus dem Index.
     r'<li>\s*<a\s+href="(https?://[^/"]*%s/[a-z0-9][a-z0-9%%_-]+/)">\s*([^<]+?)\s*</a>' % _BASE_RE)
 # A-Z-Index: die Seite gliedert ihn selbst in Abschnitte und beschriftet sie
 # (0-9, A ... Z, #). Wir uebernehmen Gliederung UND Beschriftung von dort, statt
@@ -100,15 +73,12 @@ _RE_AZ = re.compile(
 _RE_AZ_SECTION = re.compile(
     r'<div[^>]*class="letter-section"[^>]*id="letter-([^"]+)"[^>]*>\s*'
     r'<h2[^>]*>\s*<span>\s*([^<]+?)\s*</span>', re.DOTALL)
-# Folgeseite (wp-pagenavi). Gemessen 02.09.2026: die Seite rendert auf keiner der hier
-# geladenen Grid-Seiten eine Blaetter-Leiste — Latest sind feste 75 Eintraege (page/2
-# liefert dieselben), Startseite und Season-Archive sind komplett. Nur die HTML-Suche
-# (Fallback) hat Folgeseiten, und die belegt die Seite allein per <link rel="next"> im
-# Head (siehe _RE_NEXT_HEAD) — die API-Suche blaettert ueber X-WP-TotalPages.
+# Folgeseite (wp-pagenavi): die Grid-Seiten hier haben keine Blaetter-Leiste (Latest feste Eintraege, Startseite
+# und Season-Archive komplett). Nur die HTML-Suche (Rueckfall) hat Folgeseiten, belegt per <link rel="next"> im
+# Head (_RE_NEXT_HEAD); die API-Suche blaettert ueber X-WP-TotalPages.
 _RE_NEXT = re.compile(r'<a[^>]+class="[^"]*nextpostslink[^"]*"[^>]*href="([^"]+)"')
-# Rueckfall nur fuer die HTML-Suche: die Seite rendert die Leiste dort nicht an jedem Tag
-# (02.09.2026 fehlte sie, 04.09.2026 stand sie wieder), die Folgeseite steht aber immer als
-# <link rel="next"> im Head (/search/<begriff>/page/N/, gemessen: liefert 20 weitere Treffer).
+# Rueckfall nur fuer die HTML-Suche: die Seite rendert die Leiste dort nicht immer, die Folgeseite steht aber
+# immer als <link rel="next"> im Head (/search/<begriff>/page/N/).
 _RE_NEXT_HEAD = re.compile(r'<link[^>]+rel="next"[^>]+href="([^"]+)"')
 # Hoster-Tabs -> (tabIndex, name)
 _RE_TAB = re.compile(r'<a\s+data-toggle="tab"\s+href="#multi_link_tab(\d+)">\s*([^<]+?)\s*</a>')
@@ -116,9 +86,7 @@ _RE_TAB = re.compile(r'<a\s+data-toggle="tab"\s+href="#multi_link_tab(\d+)">\s*(
 _RE_BTN = re.compile(r'<a\s+class="multilink-btn[^"]*"\s*href="([^"]+)"[^>]*>(.*?)</a>', re.DOTALL)
 # ?link=N aus href
 _RE_LINKNUM = re.compile(r'[?&]link=(\d+)')
-# Player-Embed: echte Hoster-URL als <a href> oder <iframe src>. Beide Formen kommen vor,
-# auch beim selben Hoster (Voe als Anker UND als iframe, PlayN/Mp4Upload/FMoon als
-# iframe; gemessen 14.10.2026)
+# Player-Embed: echte Hoster-URL als <a href> oder <iframe src> — beide Formen kommen vor, auch beim selben Hoster.
 _RE_EMBED = re.compile(r'id="player-embed"[^>]*>\s*(?:<a\s+href|<iframe[^>]*?\ssrc)="([^"]+)"')
 # Tab-Pane-Splitter
 _RE_TABSPLIT = re.compile(r'id="multi_link_tab(\d+)"')
@@ -133,10 +101,8 @@ _RE_OPTION = re.compile(r'<option\s+value="(\d+)"[^>]*>\s*([^<]*?)\s*</option>')
 _AZ_SKIP = ('a-z-index', 'wochenplan', 'season-', 'latest-upload', 'privacy',
             'agb', 'index-', 'category', 'genre', 'datenschutz', 'impressum')
 
-# Hoster-Tabs, die hier ausgeblendet werden (normalisierte Namen). Aktuell leer:
-# PlayN/waaw bleibt drin, auch wenn dessen Captcha ueber ResolveURL evtl. nicht
-# durchgeht (bewusste Entscheidung). Liste fuer kuenftige Faelle behalten — Tabs
-# OHNE spielbares Ziel braucht sie nicht, die findet _deadTabs() selbst.
+# Hoster-Tabs, die hier ausgeblendet werden (normalisierte Namen). Leer: PlayN/waaw bleibt bewusst drin, auch
+# wenn dessen Captcha ueber ResolveURL evtl. nicht durchgeht; Tabs OHNE spielbares Ziel findet _deadTabs() selbst.
 _SKIP_HOSTERS = ()
 
 
@@ -167,12 +133,9 @@ def _hosterName(sUrl):
 
 
 def _normHoster(s):
-    # Hoster-Namen vergleichbar machen: "Voe"/"VOE" -> "voe"; eine Endung wie .sx oder
-    # .com wuerde mit abgeschnitten (die Tab-Labels der Seite fuehren keine — Stichprobe
-    # 14.10.2026 ueber 163 Serienseiten: Voe, Mp4Upload, PlayN, DoodStream, FMoon, VidM,
-    # Vivo, ToastP, V). Noetig, weil die Tab-Reihenfolge auf Serie und Arc abweicht ->
-    # Rueckfall in _arcButtons, wenn die Link-Nummer des Zeigers im Arc fehlt, und fuer
-    # _SKIP_HOSTERS.
+    # Hoster-Namen vergleichbar machen ("Voe"/"VOE" -> "voe", eine Endung wie .sx fiele mit weg): die
+    # Tab-Reihenfolge weicht zwischen Serie und Arc ab -> Rueckfall in _arcButtons, wenn die Link-Nummer des Zeigers im
+    # Arc fehlt, und fuer _SKIP_HOSTERS.
     s = (s or '').lower().strip()
     s = re.sub(r'\.(sx|com|net|to|sb|io|cc|me|stream|club|pro|live|fun|si|ws)$', '', s)
     return re.sub(r'[^a-z0-9]', '', s)
@@ -203,17 +166,9 @@ def _buttons(sChunk):
 
 
 def _requestUrl(sUrl):
-    """Kodiert unmittelbar vor dem Abruf (Muster wie serienstream und movie2k).
-
-    Die Seite verlinkt Titel mit Sonderzeichen kodiert im Pfad
-    ('/c%c2%b3-cube-x-cursed-x-curious-ger-sub/'). Bis zum 02.11.2026 jagte der
-    Parameterweg jeden Wert durch unquote_plus, aus '%c2%b3' wurde dabei wieder '\u00b3'
-    — und urllib brach beim Abruf mit einem UnicodeEncodeError ab, der Nutzer sah einen
-    Skriptfehler. Betroffen waren 23 Titel im Sub- und 5 im Dub-Index (28.08.2026; am
-    14.10.2026 25 und 6 — Ranma \u00bd, Cat's\u2665Eye, Madoka\u2606Magica ...). Kodiert
-    wird weiter NIE im Parameter, sondern nur hier (eine Stelle fuer alle Adressen); '%'
-    bleibt in der safe-Liste, damit bereits kodierte Adressen nicht doppelt kodiert
-    werden.
+    """Kodiert unmittelbar vor dem Abruf (wie serienstream und movie2k): die Seite verlinkt Titel mit Sonderzeichen
+    kodiert im Pfad ('/c%c2%b3-cube-x-cursed-x-curious-ger-sub/'). Kodiert wird NIE im Parameter, nur hier (eine Stelle
+    fuer alle Adressen); '%' bleibt sicher, damit kodierte Adressen nicht doppelt kodiert werden.
     """
     return _quote(sUrl, safe=':/?&=%#+')
 
@@ -246,10 +201,9 @@ def _epNum(sLabel):
 
 
 def _seasonRange(sLabel):
-    # Episoden-Range aus einem S-Block-Label, z.B. "S2:E21-41" -> (21, 41). Format
-    # auf der Seite uneinheitlich (E-Prefix mal da, mal nicht) -> erste/letzte Zahl
-    # NACH dem "Sn:". Die laufende Staffel fuehrt die Seite mit offenem Ende
-    # ("S22:E1086-") -> (1086, None). Nicht erkennbar -> (None, None).
+    # Episoden-Range aus einem S-Block-Label ("S2:E21-41" -> (21, 41)), Format uneinheitlich (E-Prefix mal da,
+    # mal nicht) -> erste/letzte Zahl NACH dem "Sn:". Laufende Staffel mit offenem Ende ("S22:E1086-") ->
+    # (1086, None), nicht erkennbar -> (None, None).
     m = re.search(r'S\d+:\D*(\d+)\D+(\d+)', sLabel or '')
     if m:
         return int(m.group(1)), int(m.group(2))
@@ -264,14 +218,9 @@ def _isGatewayLabel(sLabel):
 
 
 def _isPlayable(sUrl):
-    """Kann aus dieser Embed-Adresse ein Stream werden? True / False / None (kein Befund).
-
-    Intern (Arc-/Block-Link) zaehlt als spielbar — _deadTabs folgt einem Arc-Link vorher
-    selbst einen Schritt; was danach noch intern ist, bleibt unentschieden und damit stehen.
-    Extern entscheidet ResolveURL, und zwar an der ADRESSE, nicht nur an der Domain:
-    die Ordner-Seite eines Hosters traegt eine bekannte Domain und ist trotzdem kein
-    Video. None heisst "nichts gesehen" (Abruf gescheitert, kein Embed) — daraus wird
-    nie ein Ausblenden.
+    """Kann aus dieser Embed-Adresse ein Stream werden? True / False / None (kein Befund). Intern (Arc-/Block-
+    Link) zaehlt als spielbar; extern entscheidet ResolveURL an der ADRESSE, nicht nur an der Domain (die
+    Ordner-Seite eines Hosters ist kein Video). None (Abruf gescheitert, kein Embed) blendet nie aus.
     """
     if not sUrl:
         return None
@@ -280,30 +229,18 @@ def _isPlayable(sUrl):
     if cConfig().isBlockedHoster(_hostOf(sUrl))[0]:
         return False
     try:
+        # Erst hier: der Import laedt alle Resolver-Plugins, Menue und Listen der Seite brauchen ihn nicht (sonst lud
+        # jeder Aufruf der Seite ganz ResolveURL mit).
+        import resolveurl as resolver
         return bool(resolver.HostedMediaFile(url=sUrl).valid_url())
     except Exception:
         return None
 
 
 def _deadTabs(dTabBtns):
-    """Tabs, hinter denen NACHWEISLICH nichts Spielbares liegt -> set der Schluessel.
-
-    dTabBtns: {schluessel: [(href, linkNum, label), ...]}. Geprueft wird der ERSTE
-    Button jedes Tabs (ein paralleler Durchgang); nur wo der tot ist, in einem zweiten
-    Durchgang auch der LETZTE. Ausgeblendet wird erst, wenn beide tot sind — ein Tab
-    mit toten und lebenden Folgen bleibt stehen (One Piece Dub "V": vorn tote Kurzlinks,
-    hinten spielbare Folgen).
-    Zeigt ein Button auf einen internen Arc-Post (Range-Gateway), wird EIN Schritt gefolgt
-    (wie in showHosters) und die Folge DORT bewertet — sonst blieben Tabs stehen, deren Arc
-    nur tote Folgen traegt (ToastP). "Letzter Button" ist bei einem Gateway mit einem einzigen
-    Button der letzte Button des Arc-Tabs.
-    Gemessen 20.09.2026 ueber die ganze Seite: die Regel trifft 983 Tabs auf 820 Serien-Seiten
-    (abgeschaltete Hoster, Ordner-Seiten, Kurzlinks; 28 davon erst hinter einem Arc), der
-    zweite Durchgang rettet zwei gemischte Tabs; bei den gaengigen Hostern stimmten erster
-    und letzter Button in 1.596 von 1.596 gemessenen Tabs ueberein.
-    Hilfsabrufe: still (ignoreErrors), und ein gescheiterter Abruf blendet nichts aus.
-    Die Threads HOLEN nur; bewertet wird danach im Hauptthread, damit ResolveURL und
-    die Kodi-Einstellungen nicht aus Worker-Threads angefasst werden.
+    """Tabs, hinter denen NACHWEISLICH nichts Spielbares liegt -> set der Schluessel (dTabBtns: {schluessel:
+    [(href, linkNum, label), ...]}). Erster Button je Tab, nur wo der tot ist auch der LETZTE (ein Arc-Gateway
+    wird einen Schritt verfolgt); aus erst, wenn beide tot sind. Abrufe still in Threads, bewertet im Hauptthread.
     """
     def _fetch(sHref):
         # -> (Embed, Arc-Adresse, Arc-HTML); die beiden letzten nur, wenn gefolgt wurde.
@@ -339,14 +276,9 @@ def _deadTabs(dTabBtns):
 
 
 def _arcPane(sArcHtml, sArcUrl, sHosterName=''):
-    """Tab eines Arc-Posts, auf den ein Gateway zeigt -> (Buttons des Tabs, Position des Ziels).
-
-    Gewaehlt wird ueber die LINK-NUMMER aus sArcUrl (?link=N) — sie ist der Zeiger der Seite
-    selbst und trifft auch, wo ein Arc zwei Tabs desselben Hosters fuehrt (zwei Uploads, Boku
-    no Hero Academia). Nur wenn die Nummer im Arc fehlt, entscheidet wie frueher der
-    Hoster-Name (die Tab-Reihenfolge weicht zwischen Serie und Arc ab). Gemessen 20.09.2026
-    ueber alle 732 Gateways: Nummer und Name treffen 726-mal denselben Tab.
-    Kein Treffer -> (None, 0).
+    """Tab eines Arc-Posts, auf den ein Gateway zeigt -> (Buttons des Tabs, Position des Ziels). Gewaehlt ueber die
+    LINK-NUMMER aus sArcUrl (?link=N), den Zeiger der Seite (trifft auch zwei Tabs desselben Hosters); nur wenn sie im
+    Arc fehlt, der Hoster-Name. Kein Treffer -> (None, 0).
     """
     panes = _splitTabs(sArcHtml)
     m = _RE_LINKNUM.search(sArcUrl or '')
@@ -365,17 +297,9 @@ def _arcPane(sArcHtml, sArcUrl, sHosterName=''):
 
 
 def _arcButtons(sArcUrl, sHosterName, sLabel='', bAllIfNoMatch=False):
-    """Folgen-Buttons hinter einem Gateway (Range- oder S-Block-Button der Serien-Seite).
-
-    sArcUrl ist das Ziel des Gateways: ein Arc-Post samt ?link=N; den Tab waehlt _arcPane
-    (Link-Nummer, sonst Hoster-Name).
-
-    Ausschnitt: gelistet wird AB dem Ziel-Button. Bei einem S-Block-Label mit Bereich
-    ("S07:E196-228" = 33 Folgen) endet die Liste nach so vielen Folgen — ein Arc kann
-    mehrere Staffeln in einem Tab halten. Alle 124 S-Buttons der Seite geprueft: die
-    Laenge aus dem Label trifft exakt den Zeiger der naechsten Staffel. Bei einfachen
-    Bereichen ("Ep.1-12+OVA") wird NICHT gerechnet, sonst fiele der Zusatz weg.
-    Die Beschriftungen bleiben die des Arcs ("Ep. 53"), umnummeriert wird nichts.
+    """Folgen-Buttons hinter einem Gateway (Range- oder S-Block-Button); sArcUrl = Arc-Post samt ?link=N, Tab ueber
+    _arcPane. Gelistet AB dem Ziel-Button, bei S-Block-Bereich ("S07:E196-228") nur so viele Folgen (ein Arc kann
+    mehrere Staffeln halten); bei "Ep.1-12+OVA" wird nicht gerechnet. Die Beschriftungen bleiben die des Arcs.
     """
     arcHtml = cRequestHandler(_requestUrl(sArcUrl)).request()
     aBtns, iPos = _arcPane(arcHtml, sArcUrl, sHosterName)
@@ -411,33 +335,42 @@ def showIndexMenu():
 
 
 def showNews():
-    # Kategorie 'Neues': Kuerzlich hinzugefuegt (latest-uploads)
-    # + Update/Upgrade (Startseite; deren Abschnitte heissen dort "Letzte Updates" und
-    # "Dub Upgrade"). Beide nutzen das normale Grid.
+    # Kategorie 'Neues': Kuerzlich hinzugefuegt (latest-uploads) und die zwei Abschnitte der Startseite unter den
+    # Namen der Seite; sSection waehlt den Abschnitt ueber ein Wort seiner Ueberschrift (_sectionHtml).
     params = ParameterHandler()
     params.setParam('sUrl', URL_LATEST)
     cGui().addFolder(cGuiElement(cConfig().getLocalizedString(30562), SITE_IDENTIFIER, 'showEntries'), params)
-    params.setParam('sUrl', URL_MAIN)
-    cGui().addFolder(cGuiElement('Update/Upgrade', SITE_IDENTIFIER, 'showEntries'), params)
+    for sLabel, sSection in (('Letzte Updates', 'update'), ('Dub Upgrade', 'dub')):
+        params = ParameterHandler()
+        params.setParam('sUrl', URL_MAIN)
+        params.setParam('sSection', sSection)
+        cGui().addFolder(cGuiElement(sLabel, SITE_IDENTIFIER, 'showEntries'), params)
     cGui().setEndOfDirectory()
+
+
+def _sectionHtml(sHtmlContent, sSection):
+    """Der Abschnitt der Startseite, dessen Ueberschrift das Wort sSection enthaelt (ohne Gross/Klein), bis zum
+    naechsten Abschnittskopf; '' ohne passenden Abschnitt.
+    """
+    aHeads = list(_RE_SECTION_HEAD.finditer(sHtmlContent or ''))
+    for i, m in enumerate(aHeads):
+        if sSection.lower() in m.group(1).lower():
+            iEnde = aHeads[i + 1].start() if i + 1 < len(aHeads) else len(sHtmlContent)
+            return sHtmlContent[m.end():iEnde]
+    return ''
 
 
 # --- Listen -----------------------------------------------------------------
 def _searchNorm(sText):
-    """Vergleichsform: Satzzeichen werden zu Leerzeichen, Mehrfach-Leerzeichen fallen weg.
-
-    Sonst findet der Wortgrenzen-Vergleich Titel nicht, die die Seite mit
-    Doppelpunkt oder Bindestrich schreibt — "re zero" traf "Re:Zero" nicht.
+    """Vergleichsform: Satzzeichen werden zu Leerzeichen, Mehrfach-Leerzeichen fallen weg — sonst findet der
+    Wortgrenzen-Vergleich Titel mit Doppelpunkt oder Bindestrich nicht ("re zero" -> "Re:Zero").
     """
     return re.sub(r'\s+', ' ', re.sub(r'[^0-9A-Za-zÀ-ÿ]+', ' ', sText or '')).strip()
 
 
 def _titleStem(sTitle):
-    """Serienstamm eines Eintragstitels — Staffel- und Fassungszusatz abgeschnitten.
-
-    animetoast fuehrt jede Staffel und jede Fassung als eigenen Eintrag
-    ("Shingeki no Kyojin Season 2 Ger Dub"). Der Stamm bindet sie wieder
-    zusammen, damit der Suchfilter unten nicht einzelne Staffeln herausreisst.
+    """Serienstamm eines Eintragstitels ohne Staffel- und Fassungszusatz: animetoast fuehrt jede Staffel und Fassung
+    als eigenen Eintrag, der Stamm bindet sie zusammen, damit der Suchfilter keine Staffeln herausreisst.
     """
     sStem = re.sub(r'\s+(Ger\s+(Dub|Sub)|Staffel\s*\d+|Season\s*\d+|\d+(st|nd|rd|th)\s+Season'
                    r'|Movie|OVA|Special)\b.*$', '', sTitle or '', flags=re.I)
@@ -445,19 +378,9 @@ def _titleStem(sTitle):
 
 
 def _searchHit(sSearchText, sTitle, sBlock):
-    """Trifft der Suchbegriff diesen Eintrag wirklich?
-
-    Die WordPress-Suche der Seite durchsucht den ganzen Beitrag als Teilstring.
-    Deshalb spuelt sie bei kurzen Begriffen Unmengen hoch, die nichts mit dem
-    Gesuchten zu tun haben: "lain" trifft jede Beschreibung mit "villainess"
-    (gemessen 2 richtige unter 20), "ai" traf 20 von 20 falsch.
-
-    Geprueft wird deshalb auf WORTGRENZE — und zwar im GANZEN Eintragsblock,
-    nicht nur im Titel. Der Block fuehrt neben der deutschen Beschreibung auch
-    die Alternativtitel (japanisch, englisch, chinesisch). Nur im Titel zu
-    suchen wuerde die halbe Seite unbrauchbar machen: animetoast fuehrt
-    romanisiert japanische Titel, "attack on titan" stand in 0 von 14 Titeln
-    und "koenig" in 0 von 20 — ueber den Block sind es 8 bzw. 3 echte Treffer.
+    """Trifft der Suchbegriff diesen Eintrag wirklich? Die WordPress-Suche durchsucht den ganzen Beitrag als
+    Teilstring ("lain" trifft "villainess"); geprueft wird auf WORTGRENZE im GANZEN Eintragsblock, der neben der
+    Beschreibung die Alternativtitel fuehrt — nur im Titel fehlten die romanisiert japanischen Titel.
     """
     sNeedle = _searchNorm(sSearchText)
     if not sNeedle:
@@ -466,17 +389,9 @@ def _searchHit(sSearchText, sTitle, sBlock):
 
 
 def _filterSearch(sSearchText, aEntries):
-    """Suchtreffer filtern, ohne Staffeln derselben Serie zu verlieren.
-
-    Zweiter Durchgang ueber den Serienstamm: nicht jede Staffel fuehrt den
-    Alternativtitel im Text. Bei "attack on titan" steht "Attack on Titan" nur
-    in den Bloecken von Staffel 1 und den Final Seasons — Season 2 und 3 waeren
-    ohne diesen Durchgang herausgefallen, obwohl es dieselbe Serie ist
-    (gemessen 8 statt 14 Treffer). Ueber vierzehn gepruefte Begriffe holt der
-    Stamm-Durchgang genau einen Eintrag zusaetzlich herein, und auch der gehoert
-    zur selben Serie.
-
-    aEntries: Liste von (sUrl, sTitle, sThumb, sBlock).
+    """Suchtreffer filtern, ohne Staffeln derselben Serie zu verlieren: ein zweiter Durchgang ueber den
+    Serienstamm, weil nicht jede Staffel den Alternativtitel im Text fuehrt. aEntries: Liste von (sUrl, sTitle,
+    sThumb, sBlock).
     """
     aHits = [e for e in aEntries if _searchHit(sSearchText, e[1], e[3])]
     if not aHits:
@@ -500,10 +415,12 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
         # ungefiltert und zeigte wieder die Volltext-Treffer der Seite.
         sSearchText = params.getValue('sSearchText') or False
         bFolgeseite = bool(sSearchText)
-    # Eine Folgeseite der Suche meldet Fehler nicht als Fenster: dort gilt wie beim
-    # Blaettern „Kein Eintrag gefunden" (Seite 1 meldet wie bisher).
+    # Folgeseiten der Suche melden Fehler nicht als Fenster: dort gilt wie beim Blaettern „Kein Eintrag gefunden".
     oRequest = cRequestHandler(_requestUrl(entryUrl), ignoreErrors=(sGui is not False or bFolgeseite))
     sHtmlContent = oRequest.request()
+    sSection = params.getValue('sSection') if not sSearchText else False
+    if sSection:
+        sHtmlContent = _sectionHtml(sHtmlContent, sSection)
     aResult = _RE_ENTRY.findall(sHtmlContent)
     if not aResult:
         if not sGui:
@@ -523,18 +440,15 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
         aWithBlock = []
         for sUrl, sTitle, sThumb in aResult:
             sBlock = next((b for b in aBlocks if sUrl in b), sTitle)
-            # Vor der Blaetter-Leiste abschneiden und auf Eintragslaenge kappen: die
-            # Leiste steht im LETZTEN Block und traegt die Adresse der Folgeseite, in
-            # der der SUCHBEGRIFF selbst steckt ("?s=lain&paged=2"). Ohne den Schnitt
-            # zieht jeder Eintrag, dessen Adresse dort mitsteht, faelschlich einen
-            # Treffer — bei "lain" waren es 4 statt 2.
+            # Vor der Blaetter-Leiste abschneiden und auf Eintragslaenge kappen: die Leiste im LETZTEN
+            # Block traegt die Adresse der Folgeseite mit dem SUCHBEGRIFF ("?s=lain&paged=2") — sonst
+            # zoege jeder Eintrag, dessen Adresse dort mitsteht, faelschlich einen Treffer.
             sBlock = re.split(r'wp-pagenavi|nextpostslink', sBlock)[0][:6000]
             aWithBlock.append((sUrl, sTitle, sThumb, sBlock))
         aResult = [(u, t, th) for u, t, th, _ in _filterSearch(sSearchText, aWithBlock)]
         if not aResult and not mNext:
-            # Erst wenn auch keine Folgeseite mehr da ist, kommt die Meldung —
-            # eine nach dem Filter leere Seite bekommt sonst nur den Weiter-Eintrag
-            # (Bauform wie bei den uebrigen Seiten seit 21.10.2026).
+            # Erst wenn auch keine Folgeseite mehr da ist, kommt die Meldung — eine nach dem Filter
+            # leere Seite bekommt sonst nur den Weiter-Eintrag (Bauform wie bei den uebrigen Seiten).
             if not sGui:
                 oGui.showInfo()
             return
@@ -565,12 +479,9 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
 
 
 def _azSections(sHtmlContent):
-    """Buchstaben-Abschnitte des Index in Seitenreihenfolge: [(key, Anzeigename, Inhalt)].
-
-    Der Inhalt wird auf die <ul> des Abschnitts begrenzt: hinter dem LETZTEN Abschnitt
-    steht die Sidebar "Zuletzt Hinzugefuegt" (7 Links, je nach Tag auch Titel des
-    anderen Index), deren Links sonst mit in die Titelliste rutschen — wie viele,
-    haengt vom Tagesinhalt ab (gemessen 3 bis 5 im Sub-, 2 im Dub-Index).
+    """Buchstaben-Abschnitte des Index in Seitenreihenfolge: [(key, Anzeigename, Inhalt)]. Der Inhalt endet an der
+    <ul> des Abschnitts: hinter dem LETZTEN steht die Sidebar "Zuletzt Hinzugefuegt", deren Links sonst in die
+    Titelliste rutschten.
     """
     aTreffer = list(_RE_AZ_SECTION.finditer(sHtmlContent))
     aOut = []
@@ -588,41 +499,26 @@ def _azTitles(sBlock, seen):
     aItems = []
     for sUrl, sTitle in _RE_AZ.findall(sBlock):
         slug = _slugOf(sUrl)
-        # Menue- und Navi-Adressen beginnen MIT diesen Kennungen (season-winter-2026,
-        # a-z-index-sub, latest-uploads). Frueher wurde irgendwo im Slug gesucht — damit
-        # traf "season-" auch jeden Serientitel, der eine zweite Staffel fuehrt
-        # ("3d-kanojo-real-girl-2nd-season-ger-sub"). Im Sub-Index sind so 226 Titel
-        # unsichtbar geworden, im Dub-Index 116, fast durchweg Folgestaffeln.
+        # Menue- und Navi-Adressen beginnen MIT diesen Kennungen (season-winter-2026, a-z-index-sub, latest-uploads):
+        # irgendwo im Slug gesucht traefe "season-" auch jeden Serientitel einer zweiten Staffel.
         if any(slug.startswith(b) for b in _AZ_SKIP) or sUrl in seen:
             continue
         seen.add(sUrl)
         sName = _clean(sTitle)
         if not sName:
-            # Die Seite fuehrt im "#"-Abschnitt Beitraege ganz ohne Linktext (im Ger-Sub-
-            # Index ueber 500). Sie sind dort auch im Browser unsichtbar, und ein Name
-            # existiert nirgends: die Detailseiten melden im <title> "Ohne Titel",
-            # og:title und twitter:title sind leer, einen Player-Titel gibt es nicht —
-            # es laesst sich also nichts nachladen. Deshalb werden sie ausgelassen,
-            # statt hunderte namenlose Zeilen ins Menue zu schreiben.
+            # Beitraege ohne Linktext ("#"-Abschnitt) zeigt die Seite selbst nicht an: Arc-Posts langer Serien
+            # (ueber deren Gateway-Buttons erreichbar) und namenlose Reste — sie bleiben draussen wie auf der Seite.
             continue
         aItems.append((sUrl, sName))
-    # Sortiert wird NICHT: die Liste bleibt in der Reihenfolge der Seite (so entschieden).
-    # Die Seite ordnet nach der ADRESSE, nicht nach dem Titel — Namen
-    # mit Sonderzeichen tragen die im Slug kodiert ("c%c2%b3-cube-...") und stehen
-    # deshalb am Ende ihres Buchstabens ("C³ - Cube x Cursed" hinter "Cyberpunk",
-    # "I★Chu" hinter "Izure"). Das ist auf der Website genauso und bleibt so.
+    # Sortiert wird NICHT: die Liste bleibt in der Reihenfolge der Seite, die nach der ADRESSE ordnet (Titel mit
+    # Sonderzeichen tragen sie im Slug kodiert und stehen am Ende ihres Buchstabens) — auf der Website genauso.
     return aItems
 
 
 def showAZ(entryUrl=False, sGui=False, sSearchText=False):
-    """A-Z-Index: erst die Buchstabenauswahl der Seite, dann die Titel des Abschnitts.
-
-    Frueher wurde der ganze Index zu EINER Liste zusammengezogen — bei "Ger Sub" sind
-    das rund 2500 Titel (14.10.2026: 2499 benannte), und der "#"-Abschnitt landete als
-    Schwanz dahinter, wo ihn
-    praktisch niemand findet. Die Seite gliedert selbst nach Buchstaben und beschriftet
-    die Abschnitte; genau diese Gliederung wird hier uebernommen, damit sie sich
-    mitaendert, wenn die Seite ihre Einteilung anpasst.
+    """A-Z-Index: erst die Buchstabenauswahl der Seite, dann die Titel des Abschnitts — die Seite gliedert
+    selbst nach Buchstaben und beschriftet die Abschnitte; die Gliederung wird uebernommen und aendert sich
+    mit der Seite.
     """
     oGui = sGui if sGui else cGui()
     params = ParameterHandler()
@@ -641,10 +537,8 @@ def showAZ(entryUrl=False, sGui=False, sSearchText=False):
     # (sGui) wird uebersprungen: dort werden Titel erwartet, keine Menueebene.
     if not sLetter and not sGui:
         for sKey, sName, sBlock in aSections:
-            # Gezaehlt wird nur, um leere Abschnitte zu ueberspringen — die Zahl steht
-            # bewusst NICHT im Label: sie waere hier zwar gratis (die Seite liefert den
-            # ganzen Index auf einmal), aber andere Seiten mit Volllisten haetten sie
-            # dann genauso zu Recht, und das wollen wir nicht anfangen.
+            # Gezaehlt wird nur, um leere Abschnitte zu ueberspringen; die Zahl steht bewusst NICHT im Label (sonst
+            # haetten sie andere Seiten mit Volllisten genauso zu Recht).
             if not _azTitles(sBlock, set()):
                 continue
             p = ParameterHandler()
@@ -677,10 +571,8 @@ def showAZ(entryUrl=False, sGui=False, sSearchText=False):
         oGui.setEndOfDirectory()
 
 
-# --- Season-Archiv (Jahr -> Season -> Grid) ---------------------------------
-# Die Season-Navi steckt komplett im Mega-Menue der Startseite (server-gerendert);
-# wir parsen sie live -> neue Seasons erscheinen von selbst, nichts hardgecodet.
-# Jede Season ist eine eigene Archiv-Seite mit demselben Grid wie 'Update/Upgrade'.
+# Season-Archiv (Jahr -> Season -> Grid): die Season-Navi steckt im Mega-Menue der Startseite und wird live
+# gelesen (neue Seasons erscheinen von selbst); jede Season ist eine Archiv-Seite mit dem Grid von 'Update/Upgrade'.
 _RE_SEASON = re.compile(r'%s/season-(winter|fruehling|sommer|herbst)-(\d{4})/' % _BASE_RE)
 _SEASON_LABELS = (('winter', 'Winter'), ('fruehling', 'Frühling'),
                   ('sommer', 'Sommer'), ('herbst', 'Herbst'))
@@ -774,9 +666,8 @@ def showSeasons():
             btns = _buttons(panes[idx])
             if btns and _normHoster(tabHosters.get(idx, '')) not in _SKIP_HOSTERS:
                 dTabBtns[idx] = btns
-        # Tabs ohne spielbares Ziel (abgeschalteter Hoster, Ordner-Seite, Kurzlink) gar
-        # nicht erst anbieten — sie endeten bisher in Folgen, die nur eine Fehlermeldung
-        # bringen. Bleibt dadurch nichts uebrig, kommt die normale Kein-Eintrag-Meldung.
+        # Tabs ohne spielbares Ziel (abgeschalteter Hoster, Ordner-Seite, Kurzlink) gar nicht erst anbieten — sie
+        # endeten in Folgen mit Fehlermeldung. Bleibt nichts uebrig, kommt die normale Kein-Eintrag-Meldung.
         aDead = _deadTabs(dTabBtns)
         if aDead:
             logger.info('-> [%s]: Tabs ohne spielbares Ziel ausgeblendet: %s'
@@ -904,16 +795,9 @@ def showSeasonHosters():
 
 
 def showEpisodes():
-    # Vier Faelle (Lain zuerst, dann die Block-Seite A/B/C):
-    # Lain : hosterTab gesetzt -> Folgen = Buttons des Tabs (Episoden inline auf der Serie);
-    #        ein Gateway-Button neben anderen Buttons wird ein Ordner auf Fall A.
-    # A    : Block-Seite -> Embed = Arc-Post. Arc holen, Tab ueber die Link-Nummer des Zeigers
-    #        (sonst per Hoster-Namen), bei S-Block-Labels nur der Bereich der Staffel (_arcButtons).
-    # B    : Embed direkt Hoster-URL -> eine einzelne Folge.
-    # C    : Fallback - Folgen-Buttons auf der Block-Seite selbst (anderer Slug/Ep.).
-    # In allen Faellen nur setEpisode, KEIN setSeason: die Staffelebene ist bei
-    # animetoast zweckentfremdet (dort stehen Hoster-Gruppen, keine echten Staffeln),
-    # eine Staffelnummer waere schlicht falsch.
+    # Vier Faelle: Lain (hosterTab gesetzt: Folgen = Buttons des Tabs, ein Gateway neben anderen wird Ordner
+    # auf A); A Embed = Arc-Post (Tab ueber die Link-Nummer, _arcButtons); B Embed = Hoster-URL (eine Folge);
+    # C Folgen-Buttons auf der Block-Seite. Nur setEpisode, KEIN setSeason: die Staffelebene traegt Hoster-Gruppen.
     params = ParameterHandler()
     hosterTab = params.getValue('hosterTab')
     blockUrl = params.getValue('blockUrl')
@@ -932,13 +816,9 @@ def showEpisodes():
             epBtns = _buttons(panes[int(hosterTab)])
         except (KeyError, ValueError):
             epBtns = []
-        # Range-Gateway (z.B. Code Geass Voe/Dood): manche Hoster-Tabs tragen nur
-        # EINEN Range-Button ("Ep.1-25"), der per #player-embed auf einen Arc-Post
-        # mit den echten Einzelfolgen zeigt. -> Gateway folgen, im Arc den Tab ueber die
-        # Link-Nummer des Zeigers (sonst per Namen) waehlen, dessen Folgen uebernehmen
-        # (_arcButtons). Findet sich kein interner Arc/Hoster (echte 1-Stream-Range),
-        # bleibt der Button wie er ist.
-        # Greift NICHT bei Plain-Per-Ep-Hostern (PlayN) - deren Labels sind Einzelfolgen.
+        # Range-Gateway: manche Tabs tragen nur EINEN Range-Button ("Ep.1-25"), dessen #player-embed auf einen
+        # Arc-Post mit den Einzelfolgen zeigt -> folgen und die Folgen des passenden Arc-Tabs uebernehmen (_arcButtons);
+        # ohne internen Arc bleibt der Button. Nicht bei Hostern mit Einzelfolgen-Labels (PlayN).
         if len(epBtns) == 1 and re.search(r'\d+\s*-\s*\d+', epBtns[0][2]):
             arcUrl = _embedUrl(cRequestHandler(_requestUrl(epBtns[0][0]), caching=False).request())
             if arcUrl and _BASE in arcUrl and _slugOf(arcUrl) != _slugOf(entryUrl):
@@ -964,11 +844,9 @@ def showEpisodes():
         bMulti = total > 1
         for pos, (href, linkNum, label) in enumerate(epBtns):
             epLabel = label if label else ('%s %d' % (cConfig().getLocalizedString(30513), pos + 1))
-            # Gateway-Button NEBEN anderen Buttons (One Piece: "S21:E892-1072" und
-            # "E1073-1116" vor den Einzelfolgen; zwei "Ep.1-13" als zwei Uploads): zeigt
-            # sein Embed auf einen Arc-Post, wird er ein ORDNER auf den Block-Weg (Fall A)
-            # statt einer Folge, die nur die erste Datei des Arcs spielt. Alles andere
-            # (Sammel-Datei "Sp.1-4" direkt beim Hoster) bleibt eine Folge. Hilfsabruf: still.
+            # Gateway-Button NEBEN anderen Buttons (One Piece: "S21:E892-1072" vor den Einzelfolgen): zeigt sein
+            # Embed auf einen Arc-Post, wird er ein ORDNER auf Fall A statt einer Folge, die nur die erste Datei des
+            # Arcs spielt; alles andere bleibt eine Folge. Hilfsabruf: still.
             if bMulti and _isGatewayLabel(label):
                 sTarget = _embedUrl(cRequestHandler(_requestUrl(href), ignoreErrors=True).request() or '')
                 if sTarget and _BASE in sTarget and _slugOf(sTarget) != _slugOf(entryUrl):
@@ -1006,9 +884,8 @@ def showEpisodes():
 
     # Fall A: interner Arc-Link (anderer Post als die Block-Seite).
     if embedUrl and _BASE in embedUrl and _slugOf(embedUrl) != _slugOf(blockUrl):
-        # Tab ueber die Link-Nummer des Zeigers, Ausschnitt ueber das Staffel-Label
-        # (Begruendung und Messung in _arcButtons); ohne jeden Treffer wie bisher alle
-        # Buttons des Arc-Posts.
+        # Tab ueber die Link-Nummer des Zeigers, Ausschnitt ueber das Staffel-Label (_arcButtons); ohne jeden
+        # Treffer alle Buttons des Arc-Posts.
         epBtns = _arcButtons(embedUrl, hosterName, params.getValue('seasonLabel') or '', bAllIfNoMatch=True)
         if epBtns:
             total = len(epBtns)
@@ -1028,11 +905,8 @@ def showEpisodes():
             oGui.setEndOfDirectory()
             return
 
-    # Fall B: Embed ist direkt eine Hoster-URL -> eine einzelne Folge, als EIN abspielbarer
-    # Eintrag. Frueher stand hier ein direkter Aufruf von showHosters(): der gibt die
-    # Hosterliste nur ZURUECK und baut kein Verzeichnis, der Ordner blieb leer. Aufgefallen
-    # ist es nie, weil kein S-Button der Seite direkt auf einen Hoster zeigt (gemessen
-    # 20.09.2026: 124 von 124 intern); der Weg ist fuer den Fall da, dass es kommt.
+    # Fall B: Embed ist direkt eine Hoster-URL -> eine einzelne Folge als EIN abspielbarer Eintrag (showHosters
+    # gibt die Liste nur zurueck, baut kein Verzeichnis). Der Weg ist fuer den Fall da, dass ein S-Button so zeigt.
     if embedUrl and _BASE not in embedUrl:
         sLabel = (params.getValue('seasonLabel') or hosterName or sName
                   or '%s 1' % cConfig().getLocalizedString(30513))
@@ -1089,7 +963,7 @@ def showHosters():
         sName = _hosterName(sHosterUrl)
         if not cConfig().isBlockedHoster(_hostOf(sHosterUrl))[0]:
             hosters.append({'link': [sHosterUrl, sName], 'name': sName,
-                            'displayedName': sName, 'quality': '720', 'languageCode': ''})
+                            'displayedName': sName, 'languageCode': ''})
     if hosters:
         hosters.append('getHosterUrl')
     return hosters
@@ -1107,10 +981,8 @@ def getHosterUrl(hUrl=False):
     return [{'streamUrl': sUrl, 'resolved': False}]
 
 
-# --- Zweiter Seiten-Typ: simple-iframe-player (AJAX) ------------------------
-# Hier steht nichts im HTML; Episoden + Hoster-URL kommen per POST an
-# admin-ajax.php (action=get_episode_data). "Server" = Hoster. Nonce wird
-# jedes Mal frisch von der Serien-Seite gescrapt (laeuft ab, nie hardcoden).
+# Zweiter Seiten-Typ: simple-iframe-player (AJAX). Episoden und Hoster-URL kommen per POST an admin-ajax.php
+# (action=get_episode_data), "Server" = Hoster; der Nonce wird jedes Mal frisch von der Serien-Seite gelesen.
 def _ajaxEpisodeData(nonce, title, server, episode=None):
     oRequest = cRequestHandler(URL_MAIN + 'wp-admin/admin-ajax.php', caching=False)
     oRequest.addParameters('action', 'get_episode_data')
@@ -1160,9 +1032,7 @@ def showAjaxEpisodes():
     server = params.getValue('server')
     sName = params.getValue('sName')
     cover = params.getValue('sCover') or ''
-    # Die Seite liefert den Nonce fuer die Abfrage unten mit — ein Token mit Ablauf, deshalb nie aus
-    # dem Cache (seit dem 05.11.2026; mit einer langen Cache-Dauer liefe die Abfrage sonst mit einem
-    # abgelaufenen Nonce ins Leere)
+    # Die Seite liefert den Nonce fuer die Abfrage unten mit — ein Token mit Ablauf, deshalb nie aus dem Cache.
     sHtmlContent = cRequestHandler(_requestUrl(entryUrl), caching=False).request()
     oGui = cGui()
     mNonce = _RE_NONCE.search(sHtmlContent)
@@ -1195,10 +1065,8 @@ def showAjaxEpisodes():
 
 
 def showAjaxStream():
-    # Hoster-URL der gewaehlten Folge via AJAX -> ResolveURL. Nonce frisch scrapen: die Seite ist
-    # hier der Hosterweg und traegt den Nonce der Abfrage — nie aus dem Cache (bis zum 05.11.2026
-    # kam sie aus dem Cache; mit einer langen Cache-Dauer liefe die Abfrage dann mit einem
-    # abgelaufenen Nonce ins Leere)
+    # Hoster-URL der gewaehlten Folge via AJAX -> ResolveURL. Nonce frisch lesen: die Seite traegt den Nonce der
+    # Abfrage, deshalb nie aus dem Cache.
     params = ParameterHandler()
     entryUrl = params.getValue('entryUrl')
     title = params.getValue('ajaxTitle')
@@ -1214,7 +1082,7 @@ def showAjaxStream():
             sName = _hosterName(sHosterUrl)
             if not cConfig().isBlockedHoster(_hostOf(sHosterUrl))[0]:
                 hosters.append({'link': [sHosterUrl, sName], 'name': sName,
-                                'displayedName': sName, 'quality': '720', 'languageCode': ''})
+                                'displayedName': sName, 'languageCode': ''})
     if hosters:
         hosters.append('getHosterUrl')
     return hosters
@@ -1235,13 +1103,9 @@ def showSearch():
 
 
 def _siteAnswered(oRequest):
-    """Hat die Seite ueberhaupt mit einem HTTP-Status geantwortet?
-
-    Entscheidet, ob der Fallback auf die HTML-Suche sinnvoll ist. Ein echter
-    Status — auch 404 oder 400 — heisst: der Server lebt, nur die REST-Route
-    liefert nichts. Dann lohnt der zweite Weg. Kein Status oder ein negativer
-    Eigencode (-1 Timeout, -5 Domain existiert nicht) heisst: die Seite ist nicht
-    erreichbar, ein zweiter Versuch braechte nichts.
+    """Hat die Seite ueberhaupt mit einem HTTP-Status geantwortet? Ein echter Status (auch 404/400) heisst:
+    der Server lebt, nur die REST-Route liefert nichts — dann lohnt die HTML-Suche. Kein Status oder ein
+    negativer Eigencode (-1 Timeout, -5 Domain unbekannt): nicht erreichbar, ein zweiter Versuch braechte nichts.
     """
     try:
         return int(oRequest.getStatus()) > 0
@@ -1250,12 +1114,8 @@ def _siteAnswered(oRequest):
 
 
 def _totalPages(oRequest):
-    """Seitenzahl aus dem Antwort-Header der REST-API.
-
-    X-WP-TotalPages ist ein Merkmal der QUELLE — anders als eine Trefferzahl
-    belegt es eine Folgeseite wirklich. Fehlt der Header, gibt es keinen
-    Weiter-Eintrag statt einen zu raten. Deshalb darf die Antwort nicht aus dem
-    Cache kommen (caching=False in _searchApi): der Cache kennt keine Header.
+    """Seitenzahl aus dem Antwort-Header der REST-API: X-WP-TotalPages belegt eine Folgeseite wirklich (fehlt er,
+    kein Weiter-Eintrag). Deshalb nie aus dem Cache (caching=False in _searchApi): der Cache kennt keine Header.
     """
     try:
         return int(oRequest.getResponseHeader().get('X-WP-TotalPages') or 0)
@@ -1264,11 +1124,8 @@ def _totalPages(oRequest):
 
 
 def _fetchMedia(aIds):
-    """Cover aller Treffer einer Seite in EINEM Sammelabruf.
-
-    Der Weg ueber `_embed=1` haette dieselben Bilder gebracht, kostet aber den
-    vollen Beitragstext je Treffer — gemessen 739 KB gegen 9,9 KB. Mehrere
-    Staffeln teilen sich oft ein Cover, deshalb werden die IDs entdoppelt.
+    """Cover aller Treffer einer Seite in EINEM Sammelabruf (`_embed=1` braechte den vollen Beitragstext
+    je Treffer); mehrere Staffeln teilen sich oft ein Cover, deshalb werden die IDs entdoppelt.
     """
     aIds = sorted({int(i) for i in aIds if i})
     if not aIds:
@@ -1283,32 +1140,19 @@ def _fetchMedia(aIds):
 
 
 def _searchApi(oGui, sSearchText, sGui=False):
-    """Suche ueber die REST-API der Seite statt ueber ?s=.
-
-    Grund: beide Wege haben VERSCHIEDENE Suchindizes. Gemessen 31.08.2026 —
-    "ranma" liefert ueber ?s= fuenf Treffer, von denen KEINER Ranma ist (nur
-    Fairy Ranmaru, Appare-Ranman), waehrend die API alle vier Ranma-Beitraege
-    findet, obwohl sie im A-Z-Index stehen. Ebenso "yuru camp" (0 gegen 4) und
-    "madoka" (1 gegen 5). Ueber sieben Vergleichsbegriffe verliert die API
-    KEINEN Treffer der HTML-Suche.
-
-    Rueckgabe: True wenn die Ausgabe hier erledigt ist, False wenn der Aufrufer
-    auf die HTML-Suche zurueckfallen soll.
+    """Suche ueber die REST-API statt ueber ?s=: beide Wege haben VERSCHIEDENE Suchindizes, ?s= verfehlt Titel, die
+    die API findet ("ranma"), die API verliert keinen Treffer der HTML-Suche. Rueckgabe: True, wenn die Ausgabe hier
+    erledigt ist, False fuer den Rueckfall auf die HTML-Suche.
     """
     params = ParameterHandler()
     iPage = int(params.getValue('iPage') or 1)
-    sUrl = ('%swp-json/wp/v2/posts?search=%s&per_page=%d&page=%d'
-            '&_fields=id,link,title,excerpt,featured_media'
-            % (URL_MAIN, _quotePlus(sSearchText), API_PER_PAGE, iPage))
-    # ignoreErrors: ueber den Fehlfall wird hier selbst entschieden. Ohne das
-    # kaeme bei abgeschalteter REST-Route ein Fehlerfenster, obwohl der
-    # Fallback danach sauber liefert.
-    # caching=False: die Seitenzahl steht NUR im Antwort-Header (X-WP-TotalPages),
-    # der HTML-Cache haelt aber nur den Rumpf. Ein Treffer aus dem Cache kaeme
-    # ohne Header zurueck, und die Liste verloere ihren Weiter-Eintrag — so beim
-    # Rueckweg von Seite 2 auf Seite 1 (Kodi ruft das Verzeichnis neu auf; am
-    # Geraet 21.10.2026 mit „kill"). Der Abruf ist klein (Felder-Auswahl), der
-    # Preis ist ein Netzabruf je Aufruf der Seite.
+    aForms = cParser.apostropheForms(sSearchText)
+    sApi = ('%swp-json/wp/v2/posts?search=%s&per_page=%d&page=%d'
+            '&_fields=id,link,title,excerpt,featured_media')
+    sUrl = sApi % (URL_MAIN, _quotePlus(aForms[0]), API_PER_PAGE, iPage)
+    # ignoreErrors: ueber den Fehlfall wird hier entschieden (sonst Fehlerfenster, obwohl der Rueckfall liefert).
+    # caching=False: die Seitenzahl steht NUR im Antwort-Header (X-WP-TotalPages), der Cache haelt nur den Rumpf —
+    # ein Cache-Treffer verloere den Weiter-Eintrag (Rueckweg von Seite 2 auf 1).
     oRequest = cRequestHandler(_requestUrl(sUrl), ignoreErrors=True, caching=False)
     aPosts = oRequest.requestJson()
 
@@ -1322,6 +1166,14 @@ def _searchApi(oGui, sSearchText, sGui=False):
         return True
     if not isinstance(aPosts, list):
         return False
+
+    # Die Seite fuehrt Titel mit geradem und typografischem Apostroph, und ihre Suche nimmt ihn zeichengenau: die
+    # zweite Form wird dazugefragt, jeder Beitrag steht einmal da (Link); geblaettert wird ueber die erste Form.
+    for sForm in aForms[1:]:
+        aMore = cRequestHandler(_requestUrl(sApi % (URL_MAIN, _quotePlus(sForm), API_PER_PAGE, iPage)),
+                                ignoreErrors=True, caching=False).requestJson()
+        if isinstance(aMore, list):
+            aPosts = aPosts + aMore
 
     # Der Filter arbeitet weiter auf Titel PLUS Beschreibungstext: dort stehen
     # die Alternativtitel. Der excerpt ist dafuer gleichwertig zum frueheren
@@ -1356,9 +1208,7 @@ def _searchApi(oGui, sSearchText, sGui=False):
         oGuiElement = cGuiElement(sTitle, SITE_IDENTIFIER, 'showSeasons')
         oGuiElement.setMediaType('tvshow')
         oGuiElement.setThumbnail(dThumbs.get(iMedia, ''))
-        # Adresse ROH weitergeben, kodiert wird erst unmittelbar vor dem Abruf
-        # (_requestUrl; bis zum 02.11.2026 jagte der Parameterweg jeden Wert durch
-        # unquote_plus, eine Kodierung hier waere aufgeloest worden).
+        # Adresse ROH weitergeben, kodiert wird erst unmittelbar vor dem Abruf (_requestUrl).
         params.setParam('entryUrl', sLink)
         params.setParam('sName', sTitle)
         oGui.addFolder(oGuiElement, params, True, total)

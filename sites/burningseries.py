@@ -10,12 +10,14 @@ import json
 import locale
 import re
 import time
+import unicodedata
 
 import xbmcgui
+from html import unescape
 from resources.lib.handler.parameterHandler import ParameterHandler
 from resources.lib.handler.requestHandler import cRequestHandler, REQUEST_ERRORS
 from resources.lib.logger import logger
-from resources.lib.tools import cParser, cUtil, infoDialog
+from resources.lib.tools import cParser, cUtil, infoDialog, keySwitch
 from resources.lib.gui.guiElement import cGuiElement
 from resources.lib.config import cConfig
 from resources.lib.gui.gui import cGui
@@ -26,42 +28,16 @@ SITE_IDENTIFIER = 'burningseries'
 SITE_NAME = 'BurningSeries'
 SITE_ICON = 'burningseries.png'
 
-# Ohne 2Captcha-Schluessel (captcha_key: einer aus lauter Leerzeichen zaehlt als keiner) schaltet
-# sich die Site ab: ihre Hoster liegen hinter reCAPTCHA.
-# Was HIER abgeschaltet wird, merkt sich plugin_burningseries_captchaoff. Steht der Schluessel
-# danach drin, schaltet der naechste Import genau diese Settings wieder ein — beim Kodi-Start
-# (Domain-Check des Dienstes, der jedes Site-File importiert), beim Domain Check von Hand und
-# ueber die Support-Info. Was der Nutzer selbst ausgeschaltet hat, steht nicht im Merker und
-# bleibt aus. Der Block steht vor dem Lesen der globalen Suche, damit SITE_GLOBAL_SEARCH den
-# Stand nach dem Schalten sieht.
-# Vorgabewert des Merkers ist 'neu' (noch nie gelaufen). Ohne Schluessel hat der Code bis zum
-# 01.11.2026 die Site bei JEDEM Start abgeschaltet — aus war dann keine Wahl des Nutzers. Beim
-# ersten Start gelten deshalb ohne Schluessel alle drei als vom Captcha abgeschaltet und gehen mit
-# dem Schluessel an wie bei einer Neuinstallation; mit Schluessel bleibt alles, wie es ist (so entschieden
-# am 01.11.2026). Eine geaenderte Vorgabe allein erreicht Bestandsnutzer nicht: Kodi behaelt
-# gespeicherte Werte (Kodi 21.3, 01.11.2026).
-_CAPTCHA_SETTINGS = ('plugin_burningseries', 'global_search_burningseries', 'plugin_burningseries_checkDomain')
+# Ohne 2Captcha-Schluessel schaltet sich die Site ab (Hoster hinter reCAPTCHA), mit Schluessel schaltet der naechste
+# Import wieder ein, was hier abgeschaltet wurde (Merker plugin_burningseries_captchaoff) — tools.keySwitch, dieselbe
+# Mechanik wie beim TMDB-Browser. Steht vor dem Lesen von SITE_GLOBAL_SEARCH.
+_CAPTCHA_SETTINGS = ('plugin_burningseries', 'global_search_burningseries')
 _CAPTCHA_OFF = 'plugin_burningseries_captchaoff'
-_sCaptchaOff = cConfig().getSetting(_CAPTCHA_OFF)
-if _sCaptchaOff == 'neu':
-    _aCaptchaOff = [] if captcha_key() else list(_CAPTCHA_SETTINGS)
-else:
-    _aCaptchaOff = [s for s in _sCaptchaOff.split(',') if s in _CAPTCHA_SETTINGS]
-if not captcha_key():
-    _aCaptchaNew = [s for s in _CAPTCHA_SETTINGS if cConfig().getSetting(s) != 'false']
-    for _sSetting in _aCaptchaNew:
-        cConfig().setSetting(_sSetting, 'false')
-    _sCaptchaNew = ','.join(s for s in _CAPTCHA_SETTINGS if s in _aCaptchaOff or s in _aCaptchaNew)
-    if _sCaptchaNew != _sCaptchaOff:
-        cConfig().setSetting(_CAPTCHA_OFF, _sCaptchaNew)
+_bCaptchaKey, _aCaptchaOn = keySwitch(captcha_key(), _CAPTCHA_SETTINGS, _CAPTCHA_OFF)
+if not _bCaptchaKey:
     logger.info('-> [SitePlugin]: 2Captcha API Key not set')
-else:
-    for _sSetting in _aCaptchaOff:
-        cConfig().setSetting(_sSetting, 'true')
-    if _sCaptchaOff:
-        cConfig().setSetting(_CAPTCHA_OFF, '')
-    if _aCaptchaOff:
-        logger.info('-> [SitePlugin]: 2Captcha API Key set, switched on again: %s' % ', '.join(_aCaptchaOff))
+elif _aCaptchaOn:
+    logger.info('-> [SitePlugin]: 2Captcha API Key set, switched on again: %s' % ', '.join(_aCaptchaOn))
 
 if cConfig().getSetting('global_search_' + SITE_IDENTIFIER) == 'false':
     SITE_GLOBAL_SEARCH = False
@@ -71,27 +47,16 @@ DOMAIN = cConfig().getSetting('plugin_' + SITE_IDENTIFIER + '.domain', 'burnings
 STATUS = cConfig().getSetting('plugin_' + SITE_IDENTIFIER + '_status')
 ACTIVE = cConfig().getSetting('plugin_' + SITE_IDENTIFIER)
 
-URL_LOGIN = ''
 URL_MAIN = 'https://' + DOMAIN
-REFERER = 'https://' + DOMAIN
 URL_SERIES = URL_MAIN + '/andere-serien'
 URL_NEW_SERIES = URL_MAIN + '/'
 URL_NEW_EPISODES = URL_MAIN + '/'
-URL_POPULAR = URL_MAIN + '/vorgeschlagene-serien'
 URL_ALPHABET = URL_MAIN + '/serie-alphabet'
 URL_GENRES = URL_MAIN + '/serie-genre'
 
-# --- Sprachfassungen ------------------------------------------------------
-# Die Seite haengt die Fassung als letztes Pfadstueck an: serie/<Name>/<Staffel>/<lang>
-# bzw. serie/<Name>/<Staffel>/<Episode>/<lang>. Welche Fassungen es gibt, steht in einem
-# <select class="series-language"> auf der Staffel- UND der Episodenseite; die Serienseite
-# ist die Ansicht der Standardstaffel und traegt nur deren Auswahl. Die Auswahl ist pro
-# Staffel verschieden (Bridgerton hat "des" nur in Staffel 1 — live bestaetigt 02.09.2026).
-# Die Beschriftungen der Seite lauten "Deutsch", "Deutsch Sub", "English" und
-# "English Sub". Sub heisst dabei Originalton mit Untertiteln — welche Sprache der Ton
-# hat, sagt die Seite NICHT. Deshalb behaupten wir es auch nicht: die Sub-Fassungen
-# werden keiner Spracheinstellung zugeordnet und erscheinen nur unter "Alle", genauso
-# wie Ger-Sub bei serienstream.
+# Sprachfassungen: die Fassung ist das letzte Pfadstueck (serie/<Name>/<Staffel>[/<Episode>]/<lang>), die Auswahl
+# steht je Staffel im <select class="series-language"> der Staffel- und Episodenseite. „Sub" heisst Originalton
+# mit Untertiteln (welcher Ton, sagt die Seite nicht): Sub-Fassungen nur unter „Alle", wie Ger-Sub bei serienstream.
 LANG_LABELS = {'de': '(DE)', 'des': '(Sub: DE)', 'en': '(EN)', 'jps': '(Sub: EN)'}
 # prefLanguage: 0 Alle, 1 Deutsch, 2 Englisch, 3 Japanisch.
 # BurningSeries hat keine als japanisch gekennzeichnete Fassung — deshalb liefert 3
@@ -113,10 +78,8 @@ def load():
 
 
 def showNeues():
-    """Submenue 'Neues' — fasst Neue Serien und Neue Folgen zusammen (wie serienstream).
-
-    Fuer jeden Eintrag ein FRISCHER ParameterHandler, damit sich die sUrl der
-    beiden Punkte nicht gegenseitig ueberschreibt.
+    """Submenue 'Neues' (Neue Serien und Neue Folgen, wie serienstream): je Eintrag ein FRISCHER
+    ParameterHandler, damit sich die sUrl der beiden Punkte nicht gegenseitig ueberschreibt.
     """
     oGui = cGui()
     params = ParameterHandler()
@@ -126,6 +89,14 @@ def showNeues():
     params.setParam('sUrl', URL_NEW_EPISODES)
     oGui.addFolder(cGuiElement(cConfig().getLocalizedString(30557), SITE_IDENTIFIER, 'showNewEpisodes'), params)  # Episoden (30557 wie SerienStream und AniWorld)
     oGui.setEndOfDirectory()
+
+
+def _titel(sName):
+    """Titel aus dem Markup der Seite mit aufgeloesten Zeichenverweisen (&quot;, &lt;). Doppelte spitze
+    Klammern werden zu « »: cGuiElement.setTitle streicht alles zwischen < und > als HTML-Tag, von
+    „<<Fruitmaster>>" bliebe sonst nur „>".
+    """
+    return unescape(sName.replace('&lt;&lt;', '\u00ab').replace('&gt;&gt;', '\u00bb'))
 
 
 def showValue():
@@ -169,6 +140,7 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
     total = len(aResult)
     sst = sSearchText.lower() if sSearchText else ''
     for sUrl, sName in aResult:
+        sName = _titel(sName)
         sNameLow = sName.lower()
         if sSearchText and not sst in sNameLow and not cUtil.isSimilarByToken(sst, sNameLow):
             continue
@@ -180,6 +152,12 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
     if not sGui:
         oGui.setView('tvshows')
         oGui.setEndOfDirectory()
+
+
+def _sortKey(sName):
+    """Sortierschluessel auf jedem Geraet gleich: klein, Umlaute und Akzente wie ihr Grundbuchstabe, ß wie ss."""
+    sText = unicodedata.normalize('NFKD', sName.lower().replace('ß', 'ss'))
+    return ''.join(c for c in sText if not unicodedata.combining(c))
 
 
 def showAllSeries(entryUrl=False, sGui=False, sSearchText=False):
@@ -197,10 +175,9 @@ def showAllSeries(entryUrl=False, sGui=False, sSearchText=False):
         if not sGui: oGui.showInfo()
         return
 
-    # Sort entries alphabetically by name (second tuple element)
-    # A locale aware sorting is used to get better results for e.g. german umlauts
-    locale.setlocale(locale.LC_COLLATE, '')
-    aResult = sorted(aResult, key=lambda x: locale.strxfrm(x[1].lower()))
+    # Zeichenverweise aufloesen (_titel), dann nach dem Namen sortieren — ohne die Locale des Systems: setlocale
+    # gilt fuer ganz Kodi (ein Prozess), und die Reihenfolge hinge am Geraet.
+    aResult = sorted(((sUrl, _titel(sName)) for sUrl, sName in aResult), key=lambda x: _sortKey(x[1]))
 
     total = len(aResult)
     sst = sSearchText.lower() if sSearchText else ''
@@ -216,10 +193,8 @@ def showAllSeries(entryUrl=False, sGui=False, sSearchText=False):
         oGui.addFolder(oGuiElement, params, True, total)
         iShown += 1
     if not sGui:
-        # Der Titelfilter kann ALLE Eintraege verwerfen: die Seite hat dann geliefert,
-        # der isMatch-Zweig oben greift also nicht, und die Liste bleibt trotzdem leer.
-        # Ohne diesen Hinweis steht der Nutzer nach einer Suche ohne Treffer vor einem
-        # leeren Verzeichnis — burningseries war die letzte Seite im Addon, die schwieg.
+        # Der Titelfilter kann ALLE Eintraege verwerfen (die Seite hat geliefert, der isMatch-Zweig oben greift
+        # nicht): dann der Hinweis statt eines leeren Verzeichnisses nach einer Suche ohne Treffer.
         if not iShown:
             oGui.showInfo()
         oGui.setView('tvshows')
@@ -240,10 +215,9 @@ def showNewEpisodes(entryUrl=False, sGui=False):
         if not sGui: oGui.showInfo()
         return
 
-    # Das Flaggen-Icon wird komplett mitgenommen: die Klasse traegt den Sprachcode
-    # (flag-de, flag-des, flag-en, flag-jps), das title-Attribut den Klartext. Wir nehmen
-    # den Code und beschriften ueber dieselbe Tabelle wie die Hosterliste, damit beide
-    # nicht auseinanderlaufen; der Klartext bleibt als Rueckfallebene.
+    # Das Flaggen-Icon: die Klasse traegt den Sprachcode (flag-de, flag-des, flag-en, flag-jps), title den Klartext.
+    # Beschriftet wird ueber den Code mit derselben Tabelle wie die Hosterliste (laufen nicht auseinander), der Klartext
+    # ist der Rueckfall.
     isEpisodesMatch, aEpisodes = cParser.parse(aResult, r'<li[^>]*>\s*<a href="([^"]+)"[^>]*class="title"[^>]*>([^<]+)</a>\s*<div class="info">([^<]+)(<i[^>]*>)</i></div>\s*</li>')
 
     if not isEpisodesMatch:
@@ -251,6 +225,7 @@ def showNewEpisodes(entryUrl=False, sGui=False):
         return
     total = len(aEpisodes)
     for sUrl, sName, sInfo, sFlag in aEpisodes:
+        sName = _titel(sName)
         mCode = re.search(r'flag-([a-z]+)', sFlag)
         sLabel = LANG_LABELS.get(mCode.group(1), '') if mCode else ''
         if not sLabel:  # unbekannter Code -> Klartext der Seite nehmen statt gar nichts
@@ -293,6 +268,7 @@ def showNewSeries(entryUrl=False, sGui=False):
 
     total = len(aSeriesResult)
     for sUrl, sName in aSeriesResult:
+        sName = _titel(sName)
         oGuiElement = cGuiElement(sName, SITE_IDENTIFIER, 'showSeasons')
         oGuiElement.setMediaType('tvshow')
         params.setParam('sUrl', URL_MAIN + '/' + sUrl)
@@ -385,9 +361,9 @@ def showEpisodes():
         # Die Seite fuehrt manche Titel mit '|' am Anfang oder Ende (leerer Teil, z.B.
         # '| OVA 01 | Momoiro Genmutan | Pink Phantasm', '| OVA 01 |') und mit Leerzeichen am Ende —
         # beides landete sonst im Label und im originaltitle (Trailer, TMDB-Info, Weitere Quellen).
-        eTitle = eTitle.strip().strip('|').strip()
+        eTitle = _titel(eTitle).strip().strip('|').strip()
         if isMovieList:
-            sName = sNumber + ' - ' + eTitle   # Filmliste (Staffel 0): Label wie bisher, die Filme sind Specials
+            sName = sNumber + ' - ' + eTitle   # Filmliste (Staffel 0): Nummer und Titel, die Filme sind Specials
         else:
             sName = cParser.episodeLabel(sSeason, sNumber, eTitle)   # eine Form auf allen Sites ("S01E05 - Titel")
         oGuiElement = cGuiElement(sName, SITE_IDENTIFIER, 'showHosters')
@@ -411,11 +387,8 @@ def showEpisodes():
 
 
 def _parseLanguages(sHtmlContent):
-    """Verfuegbare Fassungen der Seite und die gerade aktive.
-
-    Rueckgabe ([Codes], aktiver Code). Fehlt das Select, ist die Episode einsprachig —
-    dann gibt es auf der Seite auch kein Sprachsuffix und (geprueft an 74 Staffeln)
-    ohnehin keine Hoster.
+    """Verfuegbare Fassungen der Seite und die gerade aktive: ([Codes], aktiver Code). Fehlt das Select, ist die
+    Episode einsprachig — dann gibt es auch kein Sprachsuffix und ohnehin keine Hoster.
     """
     isMatch, sSelect = cParser.parseSingleResult(sHtmlContent, r'<select class="series-language">(.*?)</select>')
     if not isMatch:
@@ -434,10 +407,8 @@ def _wantedLanguages(aLangs):
 
 
 def _swapLanguage(sUrl, sActive, sNew):
-    """Sprachsuffix der Episoden-URL austauschen.
-
-    Nur das bekannte aktive Kuerzel wird abgeschnitten, damit kein Episodentitel
-    zerschnitten wird, der zufaellig wie ein Sprachcode aussieht.
+    """Sprachsuffix der Episoden-URL austauschen. Nur das bekannte aktive Kuerzel wird abgeschnitten, damit kein
+    Episodentitel zerschnitten wird, der zufaellig wie ein Sprachcode aussieht.
     """
     for sCode in (sActive,) + tuple(LANG_LABELS):
         # Erst das aktive Kuerzel, dann die uebrigen bekannten: faellt die Seite mal auf
@@ -459,16 +430,14 @@ def _buildHosters(sHtmlContent, sLangCode):
     if not isMatch:
         return hosters
     sLabel = LANG_LABELS.get(sLangCode, '(%s)' % sLangCode) if sLangCode else ''
-    sQuality = '720'
     for sHosterUrl, sName in aResult:
         sName = sName.strip()
         if cConfig().isBlockedHoster(sName)[0]: continue # Hoster aus settings.xml oder deaktivierten Resolver ausschliessen
-        sDisplayed = '%s [I]%s [%sp][/I]' % (sName, sLabel, sQuality) if sLabel \
-            else '%s [I][%sp][/I]' % (sName, sQuality)
+        sDisplayed = '%s [I]%s[/I]' % (sName, sLabel) if sLabel else sName
         # languageCode IMMER setzen (notfalls leer): hoster.py sortiert danach und
         # vergleicht die Werte untereinander — ein Mix aus Text und Zahl wuerde krachen.
         hosters.append({'link': [sHosterUrl, sName], 'name': sName, 'displayedName': sDisplayed,
-                        'quality': sQuality, 'languageCode': sLabel})
+                        'languageCode': sLabel})
     return hosters
 
 
@@ -492,18 +461,17 @@ def showHosters():
             else:
                 sPage = cRequestHandler(_swapLanguage(sUrl, sActive, sLang), caching=False).request()
                 if not sPage or sPage in REQUEST_ERRORS:
-                    # Eine gescheiterte Sprachseite liess deren Hoster bisher
-                    # STILL in der Liste fehlen. Einmal mit Pause nachfassen.
+                    # Eine gescheiterte Sprachseite liesse deren Hoster STILL
+                    # in der Liste fehlen: einmal mit Pause nachfassen.
                     time.sleep(RETRY_PAUSE)
                     sPage = cRequestHandler(_swapLanguage(sUrl, sActive, sLang), caching=False).request()
                     if not sPage or sPage in REQUEST_ERRORS:
                         logger.info('fetchRetry %s: Sprachseite %s nicht erreichbar, deren Hoster fehlen' % (SITE_NAME, sLang))
                         continue
                     logger.info('fetchRetry %s: Sprachseite %s nachgeholt' % (SITE_NAME, sLang))
-                # Zurueckgelesen statt angenommen: liefert die Seite eine andere Fassung
-                # als angefragt (sie faellt bei Unbekanntem selbst zurueck), wird auch die
-                # tatsaechliche beschriftet. Doppelte fangen wir uns damit nicht ein, weil
-                # der zentrale Dedup ueber Link + Name + Sprache geht.
+                # Zurueckgelesen statt angenommen: liefert die Seite eine andere Fassung als angefragt (sie
+                # faellt bei Unbekanntem selbst zurueck), wird die tatsaechliche beschriftet. Doppelte faengt
+                # der zentrale Dedup ueber Link + Name + Sprache.
                 _, sIst = _parseLanguages(sPage)
             hosters += _buildHosters(sPage, sIst or sLang)
 
@@ -525,6 +493,19 @@ def getHosterUrl(hUrl):
         logger.error('BurningSeries: getHosterUrl: No sitekey found in HTML content.')
         return [{'streamUrl': '', 'resolved': False}]
 
+    # Beides braucht der Abruf des Links unten. Geprueft wird VOR dem Kauf der Captcha-Loesung: baut die
+    # Seite um, kostete sonst jeder Klick eine Loesung fuer nichts.
+    lIDMatch, lID = cParser.parseSingleResult(htmlContent, r'data-lid="([^"]+)"')
+    securityTokenMatch, securityToken = cParser.parseSingleResult(htmlContent, r'security_token" content="([^"]+)"')
+
+    if not lIDMatch:
+        logger.error('BurningSeries: getHosterUrl: No lID found in HTML content.')
+        return [{'streamUrl': '', 'resolved': False}]
+
+    if not securityTokenMatch:
+        logger.error('BurningSeries: getHosterUrl: No securityToken found in HTML content.')
+        return [{'streamUrl': '', 'resolved': False}]
+
     sUrl = Request.getRealUrl()
 
     # Ohne Schalter oder Schluessel gar nicht erst den Dialog zeigen
@@ -538,46 +519,13 @@ def getHosterUrl(hUrl):
         logger.error('BurningSeries: getHosterUrl: Failed to solve captcha.')
         return [{'streamUrl': '', 'resolved': False}]
 
-    lIDMatch, lID = cParser.parseSingleResult(htmlContent, r'data-lid="([^"]+)"')
-    securityTokenMatch, securityToken = cParser.parseSingleResult(htmlContent, r'security_token" content="([^"]+)"')
-
-    if not lIDMatch:
-        logger.error('BurningSeries: getHosterUrl: No lID found in HTML content.')
-        return [{'streamUrl': '', 'resolved': False}]
-
-    if not securityTokenMatch:
-        logger.error('BurningSeries: getHosterUrl: No securityToken found in HTML content.')
-        return [{'streamUrl': '', 'resolved': False}]
-
-    responseHeader = Request.getResponseHeader()
-    if hasattr(responseHeader, 'get_all'):
-        setCookieHeaders = responseHeader.get_all('Set-Cookie')
-    elif hasattr(responseHeader, 'getheaders'):
-        setCookieHeaders = responseHeader.getheaders('Set-Cookie')
-    else:
-        setCookieHeaders = []
-
-    cookie_string_parts = []
-
-    for header in setCookieHeaders:
-        name_value = header.split(";", 1)[0].strip()
-        if "=" in name_value:
-            cookie_string_parts.append(name_value)
-
     headers = {
         'accept': 'application/json, text/javascript, */*; q=0.01',
         'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
         'origin': URL_MAIN,
         'referer': sUrl,
-        'user-agent': cRequestHandler.RandomUA(),
         'x-requested-with': 'XMLHttpRequest'
     }
-
-    cookies = {}
-    for part in cookie_string_parts:
-        if "=" in part:
-            name, value = part.split("=", 1)
-            cookies[name.strip()] = value.strip()
 
     data = {
         'token': securityToken,
@@ -585,12 +533,12 @@ def getHosterUrl(hUrl):
         'ticket': google_captcha_token
     }
 
+    # Die Cookies schickt die Cookie-Dose des requestHandlers mit, dieselbe wie beim Abruf der Hosterseite oben,
+    # also auch das Sitzungs-Cookie (__bsduid), zu dem der security_token gehoert. Kein eigener Cookie-Kopf: er ersetzt
+    # die Dose, ohne Sitzungs-Cookie antwortet die Seite mit 400 — nach dem Kauf der Captcha-Loesung.
     embedRequest = cRequestHandler(f'{URL_MAIN}/ajax/embed.php', caching=False, method='POST', data=data)
     for k, v in headers.items():
         embedRequest.addHeaderEntry(k, v)
-    if cookies:
-        cookie_header = '; '.join([f"{k}={v}" for k, v in cookies.items()])
-        embedRequest.addHeaderEntry('Cookie', cookie_header)
     # requestJson statt json.loads auf request(): der Handler liefert im
     # Fehlerfall einen Klartext-Sentinel statt zu werfen — json.loads machte
     # daraus einen Kodi-Skriptfehler, bevor der Guard darunter greifen konnte.

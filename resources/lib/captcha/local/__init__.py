@@ -1,27 +1,15 @@
 # -*- coding: utf-8 -*-
 # Python 3
 #
-# Lokale Captcha-Loeser: alles, was der Client SELBST rechnet — ohne Dienst,
-# ohne Schluessel und ohne Kosten. Gegenstueck zu captcha_solver.py (2captcha).
-# Dieses Paket ist zugleich die Fassade: altcha.py (Altcha, Proof-of-Work) und
-# hostadmin.py (HostAdmin.online-WAF, Proof-of-Work) rechnen, hier werden ihre
-# Namen gebuendelt — Abnehmer importieren aus resources.lib.captcha.local.
-#
-# REIHENFOLGE IST PFLICHT: local_ready() steht VOR den Re-Export-Importen, weil
-# altcha.py und hostadmin.py es aus diesem Paket importieren, waehrend das Paket
-# sie gerade laedt. So ist der Import in jeder Reihenfolge zirkelfrei (auch beim
-# Direktimport eines Teilmoduls).
+# Lokale Captcha-Loeser ohne Dienst und Schluessel (Gegenstueck zu captcha_solver.py), Fassade fuer altcha.py und
+# hostadmin.py. local_ready() steht VOR den Re-Export-Importen: beide Module importieren es aus diesem Paket.
 from resources.lib.config import cConfig
 from resources.lib.logger import logger
 
 
 def local_ready():
-    """True, wenn lokal geloest werden darf — nur der Schalter zaehlt.
-
-    Bewusst nicht captcha_ready() aus dem Helper: der prueft auch den
-    Schluessel, und ohne Schluessel waere eine kostenlose Pruefung sonst
-    still abgeschaltet. Fehlt das Setting (Bestandsnutzer direkt nach dem
-    Update), gilt der Vorgabewert an — wie beim Dienst.
+    """True, wenn lokal geloest werden darf — nur der Schalter zaehlt, nicht captcha_ready() (das prueft auch den
+    Schluessel, eine kostenlose Pruefung waere ohne ihn still aus). Fehlt das Setting, gilt der Vorgabewert an.
     """
     if cConfig().getSetting('captcha.enabled', 'true') != 'true':
         logger.info('Captcha: Dienst ist in den Einstellungen abgeschaltet, kein lokales Loesen')

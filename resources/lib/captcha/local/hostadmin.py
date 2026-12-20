@@ -1,11 +1,8 @@
 # -*- coding: utf-8 -*-
 # Python 3
 #
-# HostAdmin.online-WAF (Proof-of-Work-Pruefseite): solve_hostadmin() rechnet
-# nur und liefert den Rumpf fuer die Einreichung; Abruf, Einreichen, Cookies und
-# fester User-Agent gehoeren dem Aufrufer. Teil des Pakets
-# resources.lib.captcha.local (Fassade in __init__.py), verschoben aus dem
-# frueheren Sammelmodul — Rechenkern unveraendert.
+# HostAdmin.online-WAF (Proof-of-Work-Pruefseite): solve_hostadmin() rechnet nur und liefert den Rumpf fuer die
+# Einreichung; Abruf, Einreichen, Cookies und fester User-Agent gehoeren dem Aufrufer (Fassade in __init__.py).
 import base64
 import hashlib
 import json
@@ -16,34 +13,23 @@ import time
 from resources.lib.logger import logger
 from resources.lib.captcha.local import local_ready
 
-# --- HostAdmin.online (Fremd-WAF mit Proof-of-Work-Pruefseite) -------------
-# Die Pruefseite kommt mit Status 200 und ist nur am Markup zu erkennen. Der WAF
-# baut sie mehrfach um und benennt dabei um, was der Loeser braucht — deshalb
-# wird, wo es geht, an der FORM erkannt statt am Namen: das WASM an seiner
-# base64-Signatur, Feldreihenfolgen aus der Seite, die Pruefseite ueber mehrere
-# Marker. Rechenkern (sha256 + Mischwert) und Einreichung sind unveraendert,
-# nur das Auslesen ist robust.
-# Pruefseiten-Marker, EINER genuegt: die Verify-Adresse steht seit 09/2026 nur
-# noch im verschleierten Skript, Engine-Funktion und Sprach-Objekt im Klartext.
+# HostAdmin.online (Fremd-WAF): die Pruefseite kommt mit Status 200 und ist nur am Markup zu erkennen. Der WAF
+# benennt beim Umbau um, was der Loeser braucht — deshalb wird an der FORM erkannt statt am Namen (WASM an seiner
+# base64-Signatur, Feldreihenfolgen aus der Seite). Pruefseiten-Marker: EINER genuegt.
 HOSTADMIN_MARKERS = ('hostadminonline-waf-verify', 'runWafEngine', '__WAF_I18N__')
 # Dorthin gehoert die Loesung (POST, JSON), relativ zur geschuetzten Seite.
 HOSTADMIN_VERIFY_PATH = '/hostadminonline-waf-verify'
-# Schalter `isBackground` im Aufruf runWafEngine({...}), Engine am 20.10.2026
-# entschluesselt: true = Hintergrund-Lauf. Dieselbe Aufgabe (Seed, Runden,
-# Mischwert, Datenhash), aber ohne Anzeige, eingereicht mit "fast": true und
-# keepalive, danach KEIN Neuladen und keine Sperrseite — gedacht fuer eine
-# Seite, die ihren Inhalt schon zeigt und nur die Freigabe auffrischt. Nur
-# als Literal erkannt (true, !0, !![]), alles andere gilt wie bisher als false.
+# Schalter `isBackground` im Aufruf runWafEngine({...}) (Engine entschluesselt): true = Hintergrund-Lauf mit
+# derselben Aufgabe, ohne Anzeige, eingereicht mit "fast": true, danach kein Neuladen — fuer eine Seite, die ihren
+# Inhalt schon zeigt. Nur als Literal erkannt (true, !0, !![]), alles andere gilt als false.
 HOSTADMIN_BACKGROUND = re.compile(r'\bisBackground\s*:\s*(?:true|!0|!!\[\])')
 # Anzeige der eigentlichen Pruefseite (Statuszeile, Fortschrittsbalken): nur
 # dort schreibt die Engine hinein. BEIDE da = Pruefseite, auch mit Flag.
 HOSTADMIN_PAGE_MARKERS = ('id="status"', 'id="pbar"')
 HOSTADMIN_TIME_LIMIT = 30
-# Rueckfall fuer den Mischwert, falls er sich nicht aus dem Modul lesen laesst
-# (Stand 09/2026; wird er gebraucht, steht es im Log).
+# Rueckfall fuer den Mischwert, falls er sich nicht aus dem Modul lesen laesst (wird er gebraucht, steht es im Log).
 HOSTADMIN_MIX_FALLBACK = 0x0FF0A55A
-# Nullbits je Kettenrunde, Rueckfall: der Wert stand frueher offen (ROUND_BITS),
-# seit 09/2026 nur noch im verschleierten Worker; 16 ist seit 09/2026 belegt.
+# Nullbits je Kettenrunde, Rueckfall: der Wert steht nur noch im verschleierten Worker (16 ist belegt).
 # Greift NUR bei erkannter Kette (Runden vorhanden), mit Logzeile.
 HOSTADMIN_ROUND_BITS_FALLBACK = 16
 # Schema fp/botSignals: die acht Bot-Signale in Payload-Reihenfolge, "0" =
@@ -51,29 +37,17 @@ HOSTADMIN_ROUND_BITS_FALLBACK = 16
 # Sammler-Block der Seite gelesen, ein neues Signal wandert so automatisch mit.
 HOSTADMIN_BOT_KEYS = ('webdriver', 'chrome_missing', 'selenium', 'phantom', 'headless_agent',
                       'tostring_tampered', 'iframe_webdriver', 'software_gpu')
-# Schema fp/botSignals: Fingerprint des Pruefskripts (Aufloesung, Zeitzone,
-# Schriftarten, Grafiktreiber). Der WAF rechnet ihn nur ein und gleicht ihn nicht
-# mit dem User-Agent ab (gemessen 09/2026 mit frei gewaehlten Werten) — ein
-# fester, plausibler Satz genuegt; Reihenfolge aus der Seite, unbekannte Felder "0".
+# Schema fp/botSignals: Fingerprint des Pruefskripts (Aufloesung, Zeitzone, Schriftarten, Grafiktreiber). Der WAF
+# rechnet ihn nur ein und gleicht ihn nicht mit dem User-Agent ab — ein fester, plausibler Satz genuegt;
+# Reihenfolge aus der Seite, unbekannte Felder "0".
 HOSTADMIN_FINGERPRINT = {'res': '1920x1080', 'tz': 'Europe/Berlin', 'fontsCount': '38',
                          'webgl_renderer': 'ANGLE (Intel, Intel(R) UHD Graphics 620 Direct3D11 vs_5_0 ps_5_0, D3D11)'}
 # Erste Felder der beiden Sammler-Bloecke — der Anker fuer _hostadmin_field_order.
 HOSTADMIN_FP_FIRST = 'res'
 HOSTADMIN_BOT_FIRST = 'webdriver'
-# Schema „Datenhash" (seit 24.09.2026): das Skript sammelt einen grossen
-# Umgebungsdatensatz (Bildschirm, Audio, Schriften, WebGL, Navigator, Laufzeit),
-# serialisiert ihn kanonisch (Schluessel sortiert, ohne Leerzeichen), hasht ihn
-# (SHA-256) und traegt im Runden-Payload nur diesen Hash (`data_sha`) — keine
-# Fingerprint- und Bot-Felder mehr. Eingereicht wird der Datensatz unter `data`
-# plus `compute_profile` (Rundenzeiten). Der WAF prueft `data` BYTEGLEICH gegen
-# den Hash (24.09.2026 gemessen: Leerzeichen oder andere Schluesselreihenfolge
-# -> 403): der Satz steht hier deshalb sortiert, und der Aufrufer serialisiert
-# kompakt (json.dumps, separators=(',', ':')) — dann liefern json.dumps und
-# _hostadmin_canonical dieselben Bytes. Die Werte gleicht der WAF nicht mit dem
-# UA ab (24.09.2026 mit Firefox- und Safari-UA angenommen); ein fester Satz
-# eines Windows-Chrome genuegt. Erkennung: einer der Marker im Klartext (sie
-# stehen nur zufaellig dort, das Skript wird je Abruf neu verschleiert) ODER
-# kein lesbarer Sammler-Block — Rueckfall ist das neue Schema, nicht das alte.
+# Schema „Datenhash": das Skript hasht einen kanonisch serialisierten Umgebungsdatensatz (SHA-256 als `data_sha`),
+# eingereicht unter `data` plus `compute_profile`; der WAF prueft `data` BYTEGLEICH gegen den Hash (deshalb sortiert,
+# kompakt), die Werte nicht gegen den UA. Erkennung: ein Marker im Klartext ODER kein lesbarer Sammler-Block.
 HOSTADMIN_DATA_MARKERS = ('data_sha', 'dataSha', 'compute_profile')
 HOSTADMIN_DATA = {
     'audio': {
@@ -167,12 +141,8 @@ HOSTADMIN_DATA = {
 
 
 def is_hostadmin_background(sHtml):
-    """True, wenn der WAF auf einer Inhaltsseite nur im Hintergrund mitlaeuft.
-
-    Engine-Marker plus gesetztes Hintergrund-Flag, aber ohne die Anzeige der
-    Pruefseite: der Inhalt ist da und gilt. Im Browser frischt so ein Lauf
-    nur die Freigabe auf; laeuft sie ab, kommt die normale Pruefseite
-    (isBackground: false) und wird wie bisher geloest.
+    """True, wenn der WAF auf einer Inhaltsseite nur im Hintergrund mitlaeuft (Engine-Marker plus Hintergrund-Flag,
+    ohne Anzeige der Pruefseite): der Inhalt gilt. Laeuft die Freigabe ab, kommt die normale Pruefseite.
     """
     return (bool(sHtml) and any(sMarker in sHtml for sMarker in HOSTADMIN_MARKERS)
             and HOSTADMIN_BACKGROUND.search(sHtml) is not None
@@ -180,24 +150,17 @@ def is_hostadmin_background(sHtml):
 
 
 def is_hostadmin_gate(sHtml):
-    """True, wenn sHtml die Pruefseite des HostAdmin-WAF ist (nur am Markup erkannt).
-
-    Mehrere Marker, weil der WAF sie umbenennt: EINER genuegt. So bleibt die
-    Erkennung stehen, wenn ein einzelnes Merkmal (etwa die Verify-Adresse)
-    aus dem sichtbaren HTML in das verschleierte Skript wandert. Eine Seite
-    mit Hintergrund-Lauf (is_hostadmin_background) ist KEINE Pruefseite.
+    """True, wenn sHtml die Pruefseite des HostAdmin-WAF ist (nur am Markup erkannt): EINER von mehreren Markern
+    genuegt, weil der WAF sie umbenennt. Eine Seite mit Hintergrund-Lauf (is_hostadmin_background) ist keine.
     """
     return (bool(sHtml) and any(sMarker in sHtml for sMarker in HOSTADMIN_MARKERS)
             and not is_hostadmin_background(sHtml))
 
 
 def _hostadmin_first(sHtml, aPatterns):
-    """Ersten Treffer ueber eine geordnete Muster-Liste liefern, sonst None.
-
-    Die Muster sind nach Vorrang sortiert: erst der frueher benutzte Feldname,
-    dann die neuere Form, zuletzt ein reiner Form-Anker. Das erste Muster, das
-    greift, gewinnt; seine erste nicht-leere Gruppe (oder der ganze Treffer)
-    ist der Wert.
+    """Ersten Treffer ueber eine geordnete Muster-Liste liefern, sonst None: nach Vorrang (alter Feldname,
+    neuere Form, reiner Form-Anker), das erste greifende Muster gewinnt; seine erste nicht-leere Gruppe
+    (oder der ganze Treffer) ist der Wert.
     """
     for sPattern in aPatterns:
         oMatch = re.search(sPattern, sHtml)
@@ -208,25 +171,9 @@ def _hostadmin_first(sHtml, aPatterns):
 
 
 def _hostadmin_field_order(sHtml, sFirstKey, aFallback):
-    """Reihenfolge der Schluessel eines Sammler-Blocks aus dem Pruefskript lesen.
-
-    Das Skript baut Fingerprint und Bot-Signale als Objekt-Literal
-    `{ 'res': …, 'tz': …, … }` bzw. `{ 'webdriver': …, … }`. Der Block wird ab
-    seinem ersten Schluessel bis zur schliessenden Klammer genommen (die Werte
-    enthalten keine geschweifte Klammer) und die Schluessel in ihrer Reihenfolge
-    zurueckgegeben. So wandert ein zusaetzliches oder umgestelltes Feld
-    automatisch mit — der gehashte Payload muss GENAU diese Reihenfolge haben,
-    und weil derselbe Block auch den Browser der Gegenseite speist, ist er die
-    verlaessliche Quelle dafuer. Laesst sich der Block nicht lesen (Reihenfolge
-    obfuskiert, erstes Feld umbenannt), gilt der bekannte Rueckfall.
-
-    Args:
-        sHtml (str): die Pruefseite
-        sFirstKey (str): erwartetes erstes Feld des Blocks (Anker)
-        aFallback (tuple): bekannte Reihenfolge, falls der Block nicht lesbar ist
-
-    Returns:
-        tuple: (Reihenfolge, bFallback) — bFallback True, wenn der Rueckfall gilt
+    """Reihenfolge der Schluessel eines Sammler-Blocks aus dem Pruefskript lesen (Objekt-Literal ab sFirstKey bis zur
+    schliessenden Klammer): der gehashte Payload muss GENAU diese Reihenfolge haben. Rueckgabe (Reihenfolge,
+    bFallback) — bFallback True, wenn der Block nicht lesbar war und aFallback gilt.
     """
     oBlock = re.search(r"'" + re.escape(sFirstKey) + r"'\s*:.*?\}", sHtml, re.S)
     if oBlock:
@@ -237,12 +184,8 @@ def _hostadmin_field_order(sHtml, sFirstKey, aFallback):
 
 
 def _hostadmin_canonical(oValue):
-    """Kanonische JSON-Form wie im Pruefskript: Schluessel sortiert, keine Leerzeichen.
-
-    Nur die Schluessel werden sortiert, Listen behalten ihre Reihenfolge; Zahlen,
-    Wahrheitswerte und Texte wie JSON.stringify. Darueber rechnet das Skript den
-    `data_sha` — und der WAF haelt den eingereichten Datensatz Byte fuer Byte
-    dagegen.
+    """Kanonische JSON-Form wie im Pruefskript: Schluessel sortiert, keine Leerzeichen, Listen in ihrer Reihenfolge —
+    darueber rechnet das Skript `data_sha`, und der WAF haelt den eingereichten Datensatz Byte fuer Byte dagegen.
     """
     if isinstance(oValue, dict):
         return '{' + ','.join(json.dumps(sKey) + ':' + _hostadmin_canonical(oValue[sKey]) for sKey in sorted(oValue)) + '}'
@@ -252,14 +195,9 @@ def _hostadmin_canonical(oValue):
 
 
 def _hostadmin_mix(aWasm):
-    """Mischwert der Aufgabe aus dem mitgelieferten WASM-Modul lesen.
-
-    Das Modul haengt vor dem Hashen vier feste Bytes an den Payload. Sie stehen
-    im Code als `i32.const <wert>` (0x41, SLEB128) direkt vor einem `i32.store`
-    (0x36). Gesucht ist der eine Kandidat groesser 2^24, der nicht 0xffffffff
-    ist; alles andere sind Adressen und Zaehler. Gegen das echte Modul
-    nachgerechnet (gleiche Nonces; SHA-256 des WASM 4266a1f0…9db, vom 20. bis
-    24.09.2026 unveraendert, .to und .com gleich).
+    """Mischwert der Aufgabe aus dem mitgelieferten WASM-Modul lesen: das Modul haengt vier feste Bytes an den
+    Payload, im Code als `i32.const <wert>` (0x41, SLEB128) vor einem `i32.store` (0x36); gesucht ist der eine
+    Kandidat groesser 2^24, der nicht 0xffffffff ist (gegen das echte Modul nachgerechnet).
     """
     for iPos in range(len(aWasm) - 6):
         if aWasm[iPos] != 0x41:
@@ -281,12 +219,8 @@ def _hostadmin_mix(aWasm):
 
 
 def _hostadmin_spot_values(sSeed):
-    """`spotValuesHex` des Pruefskripts nachrechnen.
-
-    Im Browser: fuenf rote Rechtecke auf einer 100x100-Flaeche, Lage und Groesse
-    aus einem Zufallsgenerator (LCG) ueber die ersten acht Hex-Zeichen des Seeds;
-    danach je Pixel ein Bit (gefuellt oder nicht), acht Bits je Byte mit dem
-    niedrigsten Bit zuerst, als Hex. Hier ohne Zeichenflaeche, nur die Bits.
+    """`spotValuesHex` des Pruefskripts nachrechnen: fuenf rote Rechtecke auf 100x100, Lage und Groesse aus einem LCG
+    ueber die ersten acht Hex-Zeichen des Seeds; je Pixel ein Bit, acht Bits je Byte (niedrigstes zuerst), als Hex.
     """
     iState = int(sSeed[:8], 16) or 123456789
     aGrid = [[0] * 100 for _ in range(100)]
@@ -312,51 +246,15 @@ def _hostadmin_spot_values(sSeed):
 
 
 def solve_hostadmin(sHtml):
-    """Aufgabe der HostAdmin-Pruefseite rechnen -> Rumpf fuer die Einreichung.
-
-    Die Pruefseite traegt im Skript Seed, Anfrage-ID, Aufgabe und das WASM-Modul
-    (base64). Gerechnet wird immer gleich: die kleinste Nonce, fuer die SHA-256
-    ueber Payload + Mischwert + Nonce (4 Byte, little-endian) mit der geforderten
-    Zahl Nullbits beginnt — ohne WASM mit hashlib, gegen das Modul geprueft
-    (gleiche Nonces). Weil der WAF Felder umbenennt, werden die Werte ueber
-    mehrere Muster gelesen (alter Name, neue Form, Form-Anker). DREI Schemata,
-    sie unterscheiden sich nur im Payload:
-
-      1. Kette, Datenhash (seit 24.09.2026, Standard und Rueckfall):
-         `totalRounds`/`rounds` Runden zu ROUND_BITS Nullbits, Payload
-         {"data_sha", "round", "seed"} — der Hash des Datensatzes HOSTADMIN_DATA,
-         der selbst unter `data` mit eingereicht wird (bytegleich!). Erkennung
-         siehe HOSTADMIN_DATA_MARKERS.
-      2. Kette, fp/botSignals (21./22.09.2026): gleiche Runden, Payload
-         {"round", "seed", "fp", "botSignals"} mit der Feldreihenfolge aus dem
-         Sammler-Block der Seite — nur, wenn dieser Block lesbar ist.
-      3. Einzelrunde (bis 20.09.2026): eine Runde mit `difficulty * 4` Nullbits,
-         Payload ohne Rundennummer, eingereicht als Feld `nonce`. Rueckfall, falls
-         die Gegenseite zurueckschaltet (ob die Kette Umbau oder Modus ist, sieht
-         man von aussen nicht); greift nur, wenn von der Kette nichts da ist.
-
-    Kette: an den Seed der naechsten Runde haengt das Skript "_<Nonce>",
-    eingereicht wird die Liste `nonces`; steht ROUND_BITS nicht im HTML (seit
-    09/2026 nur im verschleierten Worker), gilt HOSTADMIN_ROUND_BITS_FALLBACK mit
-    Logzeile. Das gerechnete Schema steht im Log. Rueckgabe ist genau das Objekt,
-    das das Skript per POST als JSON an HOSTADMIN_VERIFY_PATH schickt.
-
-    Args:
-        sHtml (str): die Pruefseite
-
-    Returns:
-        dict: Rumpf fuer die Einreichung, oder None (abgeschaltet, Seite nicht
-              lesbar, Zeitgrenze) — der Aufrufer macht dann ohne Freigabe weiter
+    """Aufgabe der HostAdmin-Pruefseite rechnen -> Rumpf fuer die Einreichung (POST-JSON an HOSTADMIN_VERIFY_PATH)
+    oder None (abgeschaltet, nicht lesbar, Zeitgrenze): kleinste Nonce mit den geforderten Nullbits ueber SHA-256
+    (hashlib, gegen das WASM geprueft). Drei Schemata: Kette mit Datenhash (Standard), Kette fp/botSignals, Einzelrunde.
     """
     if not local_ready():
         return None
-    # Jeder Wert zweistufig: erst der frueher benutzte Name, dann die neue Form.
-    # Der WAF hat 09/2026 alle Namen umbenannt (serverSeed->seed, initialReqId
-    # ->reqId, WASM_BINARY_B64->wasm, totalRounds->rounds) und die Werte in den
-    # Aufruf `runWafEngine({ ... })` verschoben. Deshalb je ein zusaetzlicher
-    # Anker an der FORM: die reqId an ihrer Blockstruktur, das WASM an seiner
-    # base64-Signatur "AGFzbQ" (jedes WASM-Modul beginnt damit), die als
-    # letztes auch ohne bekannten Feldnamen greift.
+    # Jeder Wert zweistufig: erst der frueher benutzte Name, dann die neue Form (der WAF benennt um und verschiebt
+    # die Werte in `runWafEngine({ ... })`), dazu je ein Anker an der FORM — reqId an ihrer Blockstruktur, das WASM
+    # an "AGFzbQ" (jedes WASM-Modul beginnt damit), auch ohne bekannten Feldnamen.
     sSeed = _hostadmin_first(sHtml, (r'serverSeed\s*=\s*"([0-9a-fA-F]{16,})"',
                                      r'\bseed\s*:\s*"([0-9a-fA-F]{16,})"'))
     sReqId = _hostadmin_first(sHtml, (r'initialReqId\s*=\s*"([^"]*)"',
@@ -390,14 +288,9 @@ def solve_hostadmin(sHtml):
         if sBits is not None:
             iBits = int(sBits)
         else:
-            # Die Kette steht (Runden erkannt), nur ROUND_BITS ist nicht mehr im
-            # HTML — der bekannte Wert und eine Logzeile. Bewusst kein "nicht
-            # lesbar": sonst faellt kinoger aus, sobald die Seite den Wert in
-            # den Worker schiebt (so am 22.09.2026 geschehen, 16 war korrekt).
-            # Der Rueckfall greift NUR hier, nie wenn gar keine Runden erkannt
-            # wurden. Stimmt der Wert einmal nicht, meldet der WAF 403 und es
-            # steht neben dieser Zeile im Log — teurer als ein 200 wird es nie,
-            # die Pruefung ist gratis.
+            # Die Kette steht (Runden erkannt), nur ROUND_BITS fehlt im HTML: der bekannte Wert mit Logzeile — kein
+            # "nicht lesbar", sonst fiele kinoger aus, sobald der Wert in den Worker wandert. Nur hier, nie ohne Runden;
+            # stimmt er nicht, meldet der WAF 403 (die Pruefung ist gratis).
             iBits = HOSTADMIN_ROUND_BITS_FALLBACK
             logger.info('HostAdmin: ROUND_BITS nicht auf der Seite, nehme %d' % HOSTADMIN_ROUND_BITS_FALLBACK)
     else:
@@ -418,14 +311,11 @@ def solve_hostadmin(sHtml):
         iMix = HOSTADMIN_MIX_FALLBACK
         logger.info('HostAdmin: Mischwert nicht im Modul gefunden, nehme den bekannten Wert')
 
-    # Reihenfolge der Fingerprint- und Bot-Felder aus der Seite lesen (Rueckfall:
-    # die bekannte Reihenfolge). Ein zusaetzliches Bot-Signal wandert so
-    # automatisch mit; unbekannte Felder bekommen den Wert "0". Der gehashte
-    # Payload MUSS dieselbe Feldreihenfolge tragen wie der Browser der Gegenseite.
+    # Reihenfolge der Fingerprint- und Bot-Felder aus der Seite lesen (Rueckfall: die bekannte), unbekannte Felder
+    # bekommen "0" — der gehashte Payload MUSS dieselbe Feldreihenfolge tragen wie der Browser der Gegenseite.
     aFpKeys, bFpFallback = _hostadmin_field_order(sHtml, HOSTADMIN_FP_FIRST, tuple(HOSTADMIN_FINGERPRINT))
-    # Schema Datenhash: an einem Marker erkannt ODER daran, dass der lesbare
-    # Sammler-Block des Fingerprint-Schemas fehlt (seit 24.09.2026 ist das der
-    # Normalfall — die Marker stehen nur zufaellig im Klartext). Nur in der Kette.
+    # Schema Datenhash: an einem Marker erkannt ODER daran, dass der lesbare Sammler-Block des Fingerprint-Schemas
+    # fehlt (der Normalfall — die Marker stehen nur zufaellig im Klartext). Nur in der Kette.
     bDataHash = bChain and (bFpFallback or any(sMarker in sHtml for sMarker in HOSTADMIN_DATA_MARKERS))
     if bDataHash:
         sScheme = 'Kette, Datenhash'

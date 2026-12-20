@@ -2,9 +2,8 @@
 # Python 3
 
 # Always pay attention to the translations in the menu!
-# Keine Sprachlogik (seit dem 10.09.2026): die Seite ist deutsch, englische Fassungen
-# fuehrt sie als Genre „Englisch" — das steht in unserer dynamischen Genre-Liste
-# (Filme > Genre) und traegt die (EN)-Kennung ueber die Adresse.
+# Keine Sprachlogik: die Seite ist deutsch, englische Fassungen fuehrt sie als Genre „Englisch" (in der dynamischen
+# Genre-Liste, die (EN)-Kennung kommt ueber die Adresse).
 
 import re
 import time
@@ -75,14 +74,9 @@ def showSeriesMenu(): # Submenü Serien: Alle / A-Z
 
 
 def _requestUrl(sUrl):
-    # Kodiert unmittelbar vor dem Abruf (movie2k-Muster). Die Seite schreibt
-    # Genre-Links roh mit Umlaut ins Markup ('/search/genre/Komödie') — ohne
-    # Kodierung bricht urllib mit UnicodeEncodeError ab. Kodiert wird NIE im
-    # Parameter (Regel: roh im Parameter, kodiert nur am Abruf; bis zum 02.11.2026
-    # dekodierte der Parameterweg per unquote_plus ohnehin wieder), sondern nur
-    # hier. '%' bleibt in der safe-Liste, damit bereits kodierte Adressen (die
-    # Suchadresse aus _searchUrl) nicht ein zweites Mal kodiert werden;
-    # Leerzeichen werden zu %20.
+    # Kodiert unmittelbar vor dem Abruf, NIE im Parameter: die Seite schreibt Genre-Links roh mit Umlaut
+    # ('/search/genre/Komödie'), urllib bricht sonst mit UnicodeEncodeError ab. '%' bleibt sicher (die Suchadresse aus
+    # _searchUrl ist schon kodiert), Leerzeichen werden zu %20.
     return cParser.urlEncode(sUrl, safe=':/?&=%#+')
 
 
@@ -116,13 +110,9 @@ def _parsePage(sHtmlContent):
 
 
 def _getNextPageUrl(sHtmlContent):
-    """Extrahiert die nächste Seiten-URL oder gibt False zurück.
-
-    Das Muster haengt am VORWAERTS-Link selbst: zwischen `>` und dem `+` darf kein
-    weiteres Tag stehen. Vorher konnte die Suche stattdessen den Link auf Seite 1
-    erwischen, weil auf der letzten Trefferseite ein Leerzeichen vor dem `>` steht
-    (`href='…/1' >1</a>`) — daraus wurde eine kaputte Adresse mit Anfuehrungszeichen
-    und Leerzeichen, die die Seite mit 404 beantwortet hat.
+    """Extrahiert die nächste Seiten-URL oder gibt False zurück. Das Muster haengt am VORWAERTS-Link selbst
+    (zwischen `>` und `+` kein weiteres Tag): sonst griffe auf der letzten Trefferseite der Link auf Seite 1
+    (`href='…/1' >1</a>`) und die Seite antwortete mit 404.
     """
     pattern = r'<a class="pageing[^"]*"\s*href=[\'"]?([^\'">]+)[\'"]?\s*>[^<]*\+\s*</a>'
     isMatch, sNextUrl = cParser.parseSingleResult(sHtmlContent, pattern)
@@ -135,18 +125,9 @@ def _getNextPageUrl(sHtmlContent):
 
 
 def _searchUrl(sSearchText, iPage=1):
-    """Adresse einer Suchseite. Seite 1 ist die Suchadresse, die Folgeseiten
-    haengen die Seitenzahl als Pfadstueck an — die Form des Vorwaerts-Links der
-    Seite (`/search/title/<begriff>/2`, Mitschnitt 21.10.2026). Ob es eine
-    Folgeseite gibt, entscheidet allein dieser Link (_getNextPageUrl): auf der
-    letzten Seite fehlt er, und jenseits des Endes wiederholt die Seite nur den
-    Inhalt der letzten Seite (gemessen an 5 von 5 Begriffen).
-
-    quote statt quotePlus, damit Leerzeichen als %20 uebergeben werden. Gebaut
-    wird IMMER aus dem rohen Suchbegriff, nie aus dem Link selbst: der
-    Weiter-Eintrag traegt nur Begriff und Seitenzahl (Regel:
-    roh im Parameter, kodiert nur am Abruf; bis zum 02.11.2026 loeste der
-    Parameterweg eine Kodierung ohnehin wieder auf, unquote_plus).
+    """Adresse einer Suchseite: Folgeseiten haengen die Seitenzahl als Pfadstueck an wie der Vorwaerts-Link
+    (`/search/title/<begriff>/2`); ob es eine gibt, entscheidet allein dieser Link (jenseits des Endes wiederholt
+    die Seite die letzte). quote statt quotePlus (Leerzeichen als %20), gebaut immer aus dem rohen Begriff.
     """
     sUrl = URL_SEARCH % cParser.quote(sSearchText)
     if iPage > 1:
@@ -173,8 +154,7 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
     while True:
         if sSearchText:
             entryUrl = _searchUrl(sSearchText, iPage)
-        # Eine Folgeseite der Suche meldet Fehler nicht als Fenster: dort gilt wie
-        # beim Blaettern „Kein Eintrag gefunden" (Seite 1 meldet wie bisher).
+        # Folgeseiten der Suche melden Fehler nicht als Fenster: dort gilt wie beim Blaettern „Kein Eintrag gefunden".
         oRequest = cRequestHandler(_requestUrl(entryUrl), ignoreErrors=(sGui is not False or iPage > 1))
         sHtmlContent = oRequest.request()
         isMatch, aResult = _parsePage(sHtmlContent)
@@ -183,16 +163,12 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
         nextUrl = _getNextPageUrl(sHtmlContent)
         if not sSearchText:
             break
-        # Titelfilter wie an allen Filterstellen (cParser.searchTitle, mit
-        # Umlaut-Umschrift); der eigene Vergleich bis 14.10.2026 (Sonderzeichen raus,
-        # Teilstring) lieferte bei koenig/könig/star wars dieselben Treffer
+        # Titelfilter wie an allen Filterstellen (cParser.searchTitle, mit Umlaut-Umschrift).
         aResult = [row for row in aResult if cParser.searchTitle(sSearchText, row[1])]
         if aResult or sGui or not nextUrl:
             break
-        # Seite nach dem Titelfilter leer, aber der Vorwaerts-Link fuehrt weiter:
-        # gleich weiterblaettern statt dem Nutzer leere Seiten zu zeigen (gefunden
-        # 21.10.2026 an hdfilme „der pate"). Nur in der Einzelsuche — die globale
-        # Suche bleibt bei Seite 1.
+        # Seite nach dem Titelfilter leer, aber der Vorwaerts-Link fuehrt weiter: gleich weiterblaettern statt
+        # leere Seiten zu zeigen. Nur in der Einzelsuche, die globale Suche bleibt bei Seite 1.
         iPage += 1
     if not isMatch:
         if not sGui: oGui.showInfo()
@@ -202,17 +178,13 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
     iShown = 0
     seen_tv_shows = set()
 
-    # KEINE Sortierung — auch nicht in der Suche: jede Liste kommt seitenweise und
-    # behaelt die Reihenfolge der Seite (neueste zuerst). Je Seite A-Z zu sortieren
-    # saehe wie eine vollstaendige Liste aus und zerstoerte nur diese Information
-    # (Regel: Sortieren und Blaettern schliessen sich aus).
+    # KEINE Sortierung, auch nicht in der Suche: jede Liste kommt seitenweise in der Reihenfolge der Seite (neueste
+    # zuerst); je Seite A-Z saehe wie eine vollstaendige Liste aus (Sortieren und Blaettern schliessen sich aus).
     for sUrl, sName, sThumbnail, sDummy in aResult:
         isTvshow, _ = cParser.parse(sName, r'S\d\dE\d\d')
 
-        # Dedupe fuer Serien: je Serie nur der erste Folgen-Eintrag. Verglichen wird
-        # ohne Gross-/Kleinschreibung — die Seite schreibt dieselbe Serie in beiden
-        # Formen ("Fear the Walking Dead" und "Fear The Walking Dead", 21.10.2026),
-        # angezeigt wird der Name des ersten Eintrags.
+        # Dedupe fuer Serien: je Serie nur der erste Folgen-Eintrag, ohne Gross-/Kleinschreibung verglichen
+        # (die Seite schreibt dieselbe Serie in beiden Formen); angezeigt wird der Name des ersten Eintrags.
         if isTvshow:
             cleanNameMatch = re.search(r'(.*?)\s*S\d+E\d+', sName, re.IGNORECASE)
             if cleanNameMatch:
@@ -225,14 +197,14 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
         if sThumbnail.startswith('/'):
             sThumbnail = URL_MAIN + sThumbnail
 
-        isYear, sYear = cParser.parseSingleResult(sDummy, r'Jahr:[^>]([\d]+)')
+        # Kein Jahr aus der Karte: nur die Startseite fuehrt es, Filmlisten, Genre, A-Z und Suche nicht — mit Jahr
+        # truege derselbe Film je Weg eine andere Adresse (Kodi fuehrt den Gesehen-Haken je Adresse).
         isDuration, sDuration = cParser.parseSingleResult(sDummy, r'(?:Laufzeit|Spielzeit):[^>]([\d]+)')
         isRating, sRating = cParser.parseSingleResult(sDummy, 'Imdb:[^>]([^/]+)')
 
         oGuiElement = cGuiElement(sName, SITE_IDENTIFIER, 'showSeasons' if isTvshow else 'showHosters')
         oGuiElement.setMediaType('tvshow' if isTvshow else 'movie')
         oGuiElement.setThumbnail(sThumbnail)
-        if isYear: oGuiElement.setYear(sYear)
         if isDuration: oGuiElement.addItemValue('duration', sDuration)
         if isRating: oGuiElement.addItemValue('rating', sRating.replace(',', '.'))
 
@@ -243,22 +215,16 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
         
         params.setParam('sName', sName)
         params.setParam('sThumbnail', sThumbnail)
-        if isYear: params.setParam('sYear', sYear)  # Year an showSeasons weitergeben
         oGui.addFolder(oGuiElement, params, isTvshow, total)
         iShown += 1
 
     if sGui:
         return
-    # Weiter-Eintrag mit FRISCHEM ParameterHandler: der oben in der Schleife benutzte
-    # traegt noch entryUrl, sName und sThumbnail des LETZTEN Listeneintrags mit sich.
-    # Die Folgeseite braucht davon nichts, und geerbte Werte sind eine Falle, sobald
-    # showEntries irgendwann mehr als sUrl liest.
+    # Weiter-Eintrag mit FRISCHEM ParameterHandler: der aus der Schleife traegt noch entryUrl, sName und sThumbnail
+    # des LETZTEN Listeneintrags — geerbte Werte sind eine Falle, sobald showEntries mehr als sUrl liest.
     if sSearchText:
-        # Suche: eine Seite je Aufruf, die Folgeseite ueber den Weiter-Eintrag mit
-        # Begriff und Seitenzahl (Bauform wie bei den anderen Seiten); ohne Gesamtzahl,
-        # die Seite nennt keine. Leere Seiten wurden oben uebersprungen; ohne Treffer
-        # und ohne Folgeseite kommt die Meldung „Kein Eintrag gefunden" (belegt mit
-        # "koenig", 01.09.2026).
+        # Suche: eine Seite je Aufruf, die Folgeseite ueber den Weiter-Eintrag mit Begriff und Seitenzahl (ohne
+        # Gesamtzahl, die Seite nennt keine); ohne Treffer und ohne Folgeseite kommt „Kein Eintrag gefunden".
         if not iShown:
             oGui.showInfo()
         if nextUrl:
@@ -279,7 +245,6 @@ def showSeasons():
     sThumbnail = params.getValue("sThumbnail")
     sName = params.getValue('sName')
     sTmdbID = params.getValue('tmdbID') or ''
-    sYear = params.getValue('sYear') or ''  # Year aus Listen-Ebene uebernehmen
     oRequest = cRequestHandler(_requestUrl(sUrl))
     sHtmlContent = oRequest.request()
     pattern = r'<a[^>]*class="staffTab"[^>]*data-sid="(\d+)"[^>]*>'
@@ -300,8 +265,6 @@ def showSeasons():
         oGuiElement.setMediaType('season')
         if sTmdbID:
             oGuiElement.addItemValue('tmdb_id', sTmdbID)
-        if sYear:
-            oGuiElement.addItemValue('year', sYear)  # Year auf Staffel setzen
         oGuiElement.setThumbnail(sThumbnail)
         if isDesc:
             oGuiElement.setDescription(sDesc)
@@ -313,17 +276,13 @@ def showSeasons():
 def showEpisodes():
     params = ParameterHandler()
     sUrl = params.getValue('entryUrl')
-    sThumbnail = params.getValue("sThumbnail")
     sSeason = params.getValue('season')
     sShowName = params.getValue('TVShowTitle')
     oRequest = cRequestHandler(_requestUrl(sUrl))
     sHtmlContent = oRequest.request()
 
-    # Die Staffelreiter der Seite (data-sid) taugen NICHT als Zuordnung: gemessen an
-    # 110 Serien liegen bei zweien mehrere Staffeln in einem Container (Outlander:
-    # S1-S3 im Container 3) oder ein Reiter hat gar keinen eigenen (Fear The Walking
-    # Dead: Reiter 1 und 2). Beides fuehrte zu leeren oder vermischten Folgenlisten.
-    # Verlaesslich ist die Staffelnummer in der Adresse selbst — danach wird gruppiert.
+    # Die Staffelreiter der Seite (data-sid) taugen NICHT als Zuordnung: manche Serien legen mehrere Staffeln in
+    # einen Container oder haben fuer einen Reiter keinen eigenen. Verlaesslich ist die Staffelnummer in der Adresse.
     aResult = _episodeLinks(sHtmlContent, sUrl, sSeason)
     if not aResult:
         # Fallback fuer Serien, deren Folgen nicht dem s01e01-Schema folgen:
@@ -339,11 +298,16 @@ def showEpisodes():
         return
 
     isDesc, sDesc = cParser.parseSingleResult(sHtmlContent, '"description">([^<]+)')
+    # Kodi fuehrt Gesehen-Haken und Fortsetzen je Adresse. Der Serieneintrag einer Liste ist eine ihrer Folgen, je
+    # Liste eine andere — deren Bild und Jahr duerfen NICHT in die Folge wandern (sonst je Liste eine andere Adresse).
+    # Jede Folge traegt ihr eigenes Bild, es liegt unter dem Namen ihrer Adresse (kein Abruf noetig).
+    params.setParam('sYear', '')
     total = len(aResult)
     for sUrl, sName in aResult:
         # Eine Form auf allen Sites ("S01E01", cParser.episodeLabel); die Adresse fuehrt die Folge
         # zweistellig (s01e01) — nur das Label, setEpisode bekommt den Wert unveraendert
         oGuiElement = cGuiElement(cParser.episodeLabel(sSeason, sName), SITE_IDENTIFIER, 'showHosters')
+        sThumbnail = URL_MAIN + '/files/movies/315/' + sUrl.split('?')[0].rstrip('/').rsplit('/', 1)[-1] + '.jpg'
         oGuiElement.setThumbnail(sThumbnail)
         oGuiElement.setTVShowTitle(sShowName)
         oGuiElement.setSeason(sSeason)
@@ -353,6 +317,7 @@ def showEpisodes():
             params.setParam('entryUrl', 'https:' + sUrl)
         else:
             params.setParam('entryUrl', sUrl)
+        params.setParam('sThumbnail', sThumbnail)
         if isDesc:
             oGuiElement.setDescription(sDesc)
         cGui().addFolder(oGuiElement, params, False, total)
@@ -361,12 +326,9 @@ def showEpisodes():
 
 
 def _episodeLinks(sHtmlContent, sSeriesUrl, sSeason):
-    """Folgen-Adressen EINER Staffel, aus der ganzen Detailseite gesammelt.
-
-    Die Seite verlinkt jede Folge als <serien-slug>-sXXeYY. Gesucht wird deshalb
-    nach genau diesem Schema mit dem Slug der aufgerufenen Serie — so koennen
-    weder Folgen einer fremden Serie noch Folgen einer anderen Staffel hineinlaufen.
-    Sortiert wird nach Folgennummer, doppelte Adressen fliegen raus.
+    """Folgen-Adressen EINER Staffel aus der ganzen Detailseite: gesucht wird nach <serien-slug>-sXXeYY
+    mit dem Slug der aufgerufenen Serie (keine fremde Serie, keine andere Staffel), sortiert nach
+    Folgennummer, ohne Doppelte.
     """
     sSlug = re.sub(r'-s\d+e\d+.*$', '', sSeriesUrl.split('/stream/')[-1].split('?')[0])
     if not sSlug:
@@ -375,11 +337,8 @@ def _episodeLinks(sHtmlContent, sSeriesUrl, sSeason):
         iSeason = int(sSeason)
     except (TypeError, ValueError):
         return []
-    # Der Bindestrich vor der Staffelkennung ist OPTIONAL: dieselbe Serie fuehrt beide
-    # Schreibweisen (outlander-s03e10 neben outlanders03e01). Entdeckt wird die Folge
-    # ausserdem in mehreren Adressformen (// und https://) — deshalb wird ueber die
-    # FOLGENNUMMER entdoppelt, sonst steht die Folge der aufgerufenen Seite zweimal
-    # in der Liste.
+    # Der Bindestrich vor der Staffelkennung ist OPTIONAL (outlander-s03e10 neben outlanders03e01), und die Folge
+    # steht in mehreren Adressformen (// und https://) — deshalb wird ueber die FOLGENNUMMER entdoppelt.
     pattern = r'href="((?://|https?://)[^"]*?/stream/%s-?s0*%de(\d+))"' % (re.escape(sSlug), iSeason)
     aFound = []
     seen = set()
@@ -406,7 +365,7 @@ def showHosters():
     releaseQuality = r'class="rb">.*?(\d\d\d+)p\.'
     isMatch, aResult = cParser.parse(sHtmlContent, pattern)
     isQuality, sQuality = cParser.parseSingleResult(sHtmlContent, releaseQuality)
-    if not isQuality: sQuality = '720'
+    sInfo = ' '.join(x for x in (sLang, '[%sp]' % sQuality if isQuality else '') if x)
     hosters = []
     if isMatch:
         for sName, sUrl in aResult:
@@ -416,11 +375,13 @@ def showHosters():
                 # wechselt die Domain, bliebe ein Literal auf der alten stehen.
                 sUrl = sUrl + '$$' + URL_MAIN + '/'
                 if cConfig().isBlockedHoster(sName)[0]: continue  # Hoster aus settings.xml oder deaktivierten Resolver ausschließen
-                hoster = {'link': sUrl, 'name': sName, 'displayedName': '%s [I]%s [%sp][/I]' % (sName, sLang, sQuality), 'languageCode': sLang, 'quality': sQuality}
+                hoster = {'link': sUrl, 'name': sName, 'displayedName': '%s [I]%s[/I]' % (sName, sInfo) if sInfo else sName, 'languageCode': sLang}
+                if isQuality: hoster['quality'] = sQuality
                 hosters.append(hoster)
             else:
                 if cConfig().isBlockedHoster(sName)[0]: continue # Hoster aus settings.xml oder deaktivierten Resolver ausschließen
-                hoster = {'link': sUrl, 'name': sName, 'displayedName': '%s [I]%s [%sp][/I]' % (sName, sLang, sQuality), 'languageCode': sLang, 'quality': sQuality}
+                hoster = {'link': sUrl, 'name': sName, 'displayedName': '%s [I]%s[/I]' % (sName, sInfo) if sInfo else sName, 'languageCode': sLang}
+                if isQuality: hoster['quality'] = sQuality
                 hosters.append(hoster)
     if hosters:
         hosters.append('getHosterUrl')

@@ -50,23 +50,21 @@ _RE_EPISODE_BOX = r'<select id="episode-select".*?</select>'
 _RE_SEASON_OPT = r'<option[^>]*>\s*S(\d+)\s*</option>'
 _RE_EPISODE_OPT = r'<option value="([^"]+)"[^>]*data-name="([^"]*)"[^>]*data-overview="([^"]*)"[^>]*>\s*E(\d+)'
 # Hoster: bei Filmen aus der Hosterauswahl, bei Episoden aus dem Block der Folge
-_RE_MOVIE_HOSTER = r'<option value="(http[^"]+)"[^>]*data-quality="([^"]*)"'
+_RE_MOVIE_HOSTER = r'<option value="(http[^"]+)"[^>]*data-quality="[^"]*"[^>]*>([^<]*)<'
+# Qualitaet, wie die Seite sie in Klammern ans Ende des Hoster-Labels schreibt: „(HD-1080p)“, „(DVD)“, „(TS-CAM)“
+_RE_QUALITY_LABEL = r'\(([^()]+)\)\s*$'
 _RE_EPISODE_BLOCK = r'data-episode-id="%s"(.*?)</table>'
 _RE_EPISODE_HOSTER = r'''loadMirror\('(http[^']+)'\)"\s*data-host="[^"]+"\s*data-mirror="true"'''
 # Kennzeichen einer Serie im Listeneintrag
 _RE_SERIES_MARK = r'type=(?:tv|series)'
-# Startseite und /tv liefern ihre drei Tabs (Updates/Kino/Beliebt bzw.
-# Episoden/Beliebt/Trending) in EINEM Markup, umgeschaltet wird nur per
-# Javascript — eigene Adressen je Tab gibt es nicht. Die Tab-Listen schneiden
-# deshalb zuerst den Container ihres Tabs aus (_paneContent), sonst greifen die
-# Muster auch im Nachbar-Tab und im Desktop-Block und mischen die Inhalte.
+# Startseite und /tv liefern ihre drei Tabs in EINEM Markup (umgeschaltet per Javascript, keine eigenen
+# Adressen): die Tab-Listen schneiden zuerst den Container ihres Tabs aus (_paneContent), sonst greifen die
+# Muster auch im Nachbar-Tab und im Desktop-Block.
 _PANE_UPDATES = 'tab-updates'  # Startseite: Updates · /tv: Episoden
 _PANE_CINEMA = 'tab-cinema'    # Startseite: Kino · /tv: Beliebt
 _PANE_POPULAR = 'tab-popular'  # Startseite: Beliebt · /tv: Trending
-# Eintrag der Updates-/Episodenliste: Titelzeile mit Link, bei Folgen dahinter
-# die S..E..-Angabe in einem zweiten font. Die "watch on"-Zeilen darunter
-# stehen in einer eigenen Zelle (td height="20px") und matchen hier bewusst
-# nicht — sie zeigen nur je Hoster denselben Titel noch einmal.
+# Eintrag der Updates-/Episodenliste: Titelzeile mit Link, bei Folgen dahinter S..E.. in einem zweiten font.
+# Die "watch on"-Zeilen (eigene Zelle, td height="20px") matchen bewusst nicht: nur derselbe Titel je Hoster.
 _RE_UPDATE = (r'<td valign="top" height="100%">\s*<a href="([^"]+)">\s*'
               r'<font[^>]*>\s*<strong>(.*?)</strong>\s*</font>\s*'
               r'(?:<font[^>]*>[^<]+</font>\s*)?</a>')
@@ -81,11 +79,6 @@ _RE_TILE = (r'<img src="([^"]+)"[^>]*>\s*</a>\s*</div>\s*<div[^>]*>\s*'
 # Listen-Kacheln und existiert genau einmal je Detailseite — Übersichtsseiten
 # haben es nicht. Dient als Cover-Quelle für Einstiege ohne Listen-Poster.
 _RE_OG_IMAGE = r'<meta property="og:image" content="([^"]+)"'
-
-# Qualitätsangabe der Seite auf eine Höhenangabe abbilden. Die Seite kennt nur
-# diese vier Stufen; 'dvd' und 'cam' bekommen bewusst keine Auflösung, weil eine
-# erfundene Zahl in der Hosterliste mehr verspricht als die Quelle hergibt.
-QUALITY_MAP = {'hd': '720', 'sd': '480', 'dvd': '', 'cam': ''}
 
 
 
@@ -167,14 +160,9 @@ def showGenres():
 
 
 def _absoluteUrl(sUrl):
-    # Macht aus einem Seitenlink eine vollständige Adresse. Sonderzeichen im Titel
-    # stehen im Markup als HTML-Entität ("Don&#x27;t Say Good Luck") und werden hier
-    # aufgelöst, sonst landet die Entität später in der Adresse und die Seite
-    # antwortet mit ihrer 'Content Not Found'-Seite.
-    # Nicht kodiert: die Adresse wandert als Parameter weiter, kodiert wird an
-    # EINER Stelle unmittelbar vor dem Abruf (_requestUrl). Bis zum 02.11.2026 war
-    # das auch noetig, weil ParameterHandler.getParameterAsUri() jeden Wert durch
-    # unquote_plus jagte und eine Kodierung hier auf dem Weg wieder aufgelöst hätte.
+    # Macht aus einem Seitenlink eine vollständige Adresse. HTML-Entitäten im Titel ("Don&#x27;t Say Good Luck")
+    # werden aufgelöst, sonst antwortet die Seite mit 'Content Not Found'. Nicht kodiert: die Adresse wandert als
+    # Parameter weiter, kodiert wird an EINER Stelle unmittelbar vor dem Abruf (_requestUrl).
     sUrl = cUtil.unescape(sUrl)
     if sUrl.startswith('//'):
         sUrl = 'https:' + sUrl
@@ -183,28 +171,22 @@ def _absoluteUrl(sUrl):
     return sUrl
 
 
+def _slugYear(sUrl):
+    # Das Jahr steht im Pfad jedes Titels („name-JJJJ-id", ohne Jahr „name--id"), in jeder Liste gleich; die Karten
+    # nennen es nicht ueberall (Kinofilme, Beliebt). So traegt ein Film ueber jede Liste dasselbe Jahr.
+    m = re.search(r'-(\d{4})?-[^-/]+$', (sUrl or '').split('?type=')[0])
+    return (m.group(1) or '') if m else ''
+
+
+def _poster(sThumbnail):
+    # Dasselbe TMDB-Poster bindet die Seite je Liste in anderer Groesse ein (Kacheln w185, sonst w500)
+    return re.sub(r'(image\.tmdb\.org/t/p/)w\d+/', r'\1w500/', sThumbnail or '')
+
+
 def _requestUrl(sUrl):
-    # Kodiert unmittelbar vor dem Abruf. Genre- und Titel-Adressen der Seite
-    # enthalten Leerzeichen, Umlaute und '&' ('Science Fiction', 'Action &
-    # Adventure'); ohne Kodierung bricht der Requesthandler mit
-    # "URL can't contain control characters" ab. '%' bleibt unangetastet, damit
-    # bereits kodierte Adressen nicht ein zweites Mal kodiert werden.
-    # Slash im Titel-Slug: die Seite verlinkt "Victor/Victoria" als
-    # /stream/victor/victoria-1982-<id> und beantwortet genau diesen eigenen Link
-    # mit 404, weil sie nur ueber die ID am Ende routet (gemessen 03.09.2026:
-    # 2 von 891 Titeln, /stream/x-<id> liefert 200). Der Slash wird deshalb hier,
-    # an der einzigen Abrufstelle, zum Bindestrich — so heilen auch Favoriten und
-    # Cache-Eintraege mit der alten Adresse. Die Query bleibt unangetastet.
-    # Dasselbe fuer '#' im Slug ("#9" als /stream/#9-2009-<id>, 07.09.2026):
-    # urllib wirft alles ab '#' als Fragment weg und die Seite antwortet mit 404;
-    # /stream/-9-2009-<id> liefert 200. Deshalb endet der Slug-Teil erst am '?'.
-    # '?' im Titel ("Ich sterbe. Kommst du?" als /stream/ich-sterbe.-kommst-du?-2025-<id>,
-    # 13.10.2026: 35 Filme im Katalog): die Seite schreibt es unkodiert in ihren
-    # eigenen Link, urllib nimmt es fuer den Beginn der Query, die Seite bekommt den Pfad
-    # ohne ID und antwortet mit "Content Not Found". Ein '?', hinter dem bis zum naechsten
-    # '?' kein '=' folgt, gehoert zum Slug und wird ebenfalls zum Bindestrich — die echte
-    # Query (?season=1) bleibt. Laeuft vor der Slash-/#-Heilung, damit die bis zum Ende
-    # des Slugs greift.
+    # Kodiert unmittelbar vor dem Abruf (Leerzeichen, Umlaute, '&' in Adressen der Seite), '%' bleibt sicher. Im Slug
+    # werden '/', '#' und ein '?' ohne folgendes '=' zum Bindestrich (die Seite routet nur ueber die ID am Ende, ihr
+    # eigener Link endet sonst in 404) — erst '?', damit die Slash-/#-Heilung bis zum Ende des Slugs greift.
     if '/stream/' in sUrl:
         sUrl = re.sub(r'\?(?![^?]*=)', '-', sUrl)
     sUrl = re.sub(r'(/stream/)([^?]*)', lambda m: m.group(1) + m.group(2).replace('/', '-').replace('#', '-'), sUrl)
@@ -212,10 +194,8 @@ def _requestUrl(sUrl):
 
 
 def _nextPageUrl(sHtmlContent, entryUrl):
-    # Die aktuelle Seite steht nur in der aufgerufenen URL. Weitergeblättert wird
-    # nur, wenn die Seite den Folgelink auch wirklich anbietet. Die Filmlisten
-    # verlinken relativ ('?page=2'), die Serienlisten mit Pfad ('/tv/all?page=2') —
-    # beide Formen werden hier abgedeckt.
+    # Die aktuelle Seite steht nur in der aufgerufenen URL; weitergeblättert wird nur, wenn die Seite den Folgelink
+    # anbietet. Filmlisten verlinken relativ ('?page=2'), Serienlisten mit Pfad ('/tv/all?page=2').
     isMatch, sPage = cParser.parseSingleResult(entryUrl, r'[?&]page=(\d+)')
     iNext = (int(sPage) if isMatch else 1) + 1
     isMatch, sNextUrl = cParser.parseSingleResult(sHtmlContent, r'href="([^"]*[?&]page=%d)"' % iNext)
@@ -227,21 +207,17 @@ def _nextPageUrl(sHtmlContent, entryUrl):
 
 
 def _lastPage(sHtmlContent):
-    """Letzte Seitenzahl aus der Blaetterleiste: die Seite verlinkt neben den
-    Nachbarseiten auch die letzte (gemessen 04.09.2026: Alle Filme 321, Genre
-    Drama 135, Alle Serien 7), die hoechste verlinkte Zahl ist damit das Ende.
-    0, wenn die Leiste keine Zahlen fuehrt."""
+    """Letzte Seitenzahl aus der Blaetterleiste: die Seite verlinkt neben den Nachbarseiten auch die letzte, die
+    hoechste verlinkte Zahl ist damit das Ende. 0, wenn die Leiste keine Zahlen fuehrt.
+    """
     aPages = [int(p) for p in re.findall(r'href="[^"]*[?&]page=(\d+)"', sHtmlContent)]
     return max(aPages) if aPages else 0
 
 
 def _paneContent(sHtmlContent, sPaneId):
-    # Schneidet den Inhalt eines Tab-Containers aus dem Markup. Gezählt werden
-    # öffnende und schließende div, damit verschachtelte Blöcke im Tab den
-    # Schnitt nicht verfrühen — ein Muster "bis zum nächsten Tab" wäre von der
-    # Reihenfolge der Container abhängig und liefe beim letzten Tab in den
-    # Desktop-Block hinein. Kein Treffer ergibt '', der Aufrufer meldet dann
-    # wie bei jeder leeren Liste über showInfo.
+    # Schneidet den Inhalt eines Tab-Containers aus. Gezählt werden öffnende und schließende div, damit
+    # verschachtelte Blöcke den Schnitt nicht verfrühen (ein Muster auf den nächsten Tab liefe beim letzten in
+    # den Desktop-Block). Kein Treffer ergibt '', der Aufrufer meldet dann über showInfo.
     oMatch = re.search(r'<div[^>]*id="%s"[^>]*>' % sPaneId, sHtmlContent)
     if not oMatch:
         return ''
@@ -290,14 +266,18 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
         # des Links; in den Listen steht er ohnehin nur bei Serien.
         isTvshow = bool(cParser.search(_RE_SERIES_MARK, sUrl))
 
-        # Die Seite sucht im Beschreibungstext mit und liefert dadurch sehr viele
-        # Treffer, die den Suchbegriff im Titel gar nicht führen. Verglichen wird
-        # normalisiert (cParser.searchTitle): Interpunktion spielt keine Rolle,
-        # und der Begriff aus der Tastatur des Nutzers ist kein Regex-Muster mehr.
+        # Die Seite sucht im Beschreibungstext mit (viele Treffer ohne den Begriff im Titel): verglichen wird
+        # normalisiert (cParser.searchTitle), Interpunktion spielt keine Rolle, der Begriff ist kein Regex-Muster.
         if sSearchText and not cParser.searchTitle(sSearchText, sName):
             continue
 
-        isYear, sYear = cParser.parseSingleResult(sDesc, r'\|\s*(\d{4})\s*(?:&nbsp;)?\|')
+        # Jahr eines Films aus seinem Pfad, sonst von der Karte (dort auch ohne Laufzeit dahinter: „| 2026 <a …>Info")
+        sYear = '' if isTvshow else _slugYear(sUrl)
+        if not sYear:
+            isYear, sYear = cParser.parseSingleResult(sDesc, r'\|\s*(\d{4})\s*(?:&nbsp;)?(?:\||<|$)')
+            sYear = sYear if isYear else ''
+        isYear = bool(sYear)
+        sThumbnail = _poster(sThumbnail)
         isRating, sRating = cParser.parseSingleResult(sDesc, r'Bewertung:\s*([\d.,]+)')
         isDuration, sDuration = cParser.parseSingleResult(sDesc, r'\|\s*(\d+)\s*Min')
 
@@ -311,13 +291,12 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
         params.setParam('entryUrl', _absoluteUrl(sUrl))
         params.setParam('sName', sName)
         params.setParam('sThumbnail', sThumbnail)
-        if isYear: params.setParam('sYear', sYear)
+        # je Eintrag setzen: sonst bliebe das Jahr des Eintrags davor in der Adresse (leer faellt es dort weg)
+        params.setParam('sYear', sYear)
         oGui.addFolder(oGuiElement, params, isTvshow, total)
         iShown += 1
-    # Kamen Treffer an, wurden aber ALLE vom Titelfilter verworfen, stand
-    # hier bisher ein leeres Verzeichnis ohne Hinweis (belegt mit "2019").
-    # BEWUSST VOR dem Pagination-Block: dessen Bedingung schliesst die Suche
-    # aus, die Meldung wuerde dort nie erreicht.
+    # Kamen Treffer an, wurden aber ALLE vom Titelfilter verworfen: Hinweis statt leerem Verzeichnis.
+    # BEWUSST VOR dem Pagination-Block, dessen Bedingung die Suche ausschliesst.
     if not sGui and not iShown:
         oGui.showInfo()
 
@@ -335,14 +314,9 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
 
 
 def showUpdates():
-    # Die Updates- bzw. Episodenliste der Seite: eine schlichte Textliste ohne
-    # Cover und Beschreibung — mehr gibt die Quelle hier nicht her, gui.py legt
-    # ersatzweise das Site-Logo auf die Einträge. Folgen verlinken mit
-    # type=tv&season=N auf die Serienseite, der Eintrag führt deshalb in die
-    # Staffelauswahl. Die S..E..-Angabe der Zeile wird bewusst NICHT angezeigt
-    # (einsprachige Seite, der Klick zeigt ohnehin alle Staffeln — wie bei
-    # filmpalast); sie steckt im Markup in einem eigenen font und bleibt damit
-    # automatisch draußen, am Titel wird nichts geschnitten.
+    # Die Updates- bzw. Episodenliste: eine Textliste ohne Cover und Beschreibung (gui.py legt das Site-Logo auf die
+    # Einträge). Folgen verlinken mit type=tv&season=N auf die Serienseite und führen in die Staffelauswahl; die
+    # S..E..-Angabe steht in einem eigenen font und bleibt bewusst draußen (der Klick zeigt ohnehin alle Staffeln).
     params = ParameterHandler()
     oRequest = cRequestHandler(_requestUrl(params.getValue('sUrl')))
     sHtmlContent = _paneContent(oRequest.request(), _PANE_UPDATES)
@@ -350,11 +324,8 @@ def showUpdates():
     if not isMatch:
         cGui().showInfo()
         return
-    # Abgeglichen wird der Pfad ohne Staffel-Parameter: derselbe Titel steht je
-    # Folgen-Update einmal drin, und dieselbe Serie kann mit MEHREREN Staffeln
-    # im Feed stehen — ohne die Episodenangabe wären das ununterscheidbare
-    # Doppelzeilen mit identischem Klickziel. Es bleibt der oberste, also der
-    # neueste Eintrag.
+    # Abgeglichen wird der Pfad ohne Staffel-Parameter: dieselbe Serie kann mit MEHREREN Staffeln im Feed stehen —
+    # ohne Episodenangabe wären das Doppelzeilen mit gleichem Klickziel. Es bleibt der oberste (neueste) Eintrag.
     seen = []
     aEntries = []
     for aEntry in aResult:
@@ -368,10 +339,14 @@ def showUpdates():
         sName = cUtil.unescape(cUtil.removeHtmlTags(sTitle)).strip()
         if not sName: continue
         isTvshow = bool(cParser.search(_RE_SERIES_MARK, sUrl))
+        # Jahr eines Films aus seinem Pfad wie in den anderen Listen (ein Bild fuehrt diese Liste nicht)
+        sYear = '' if isTvshow else _slugYear(sUrl)
         oGuiElement = cGuiElement(sName, SITE_IDENTIFIER, 'showSeasons' if isTvshow else 'showHosters')
         oGuiElement.setMediaType('tvshow' if isTvshow else 'movie')
+        if sYear: oGuiElement.setYear(sYear)
         params.setParam('entryUrl', _absoluteUrl(sUrl))
         params.setParam('sName', sName)
+        params.setParam('sYear', sYear)
         cGui().addFolder(oGuiElement, params, isTvshow, total)
     cGui().setView('tvshows' if isTvshow else 'movies')
     cGui().setEndOfDirectory()
@@ -406,17 +381,19 @@ def showTiles():
         # Ohne Poster liefert die Seite eine "No Poster"-Grafik vom
         # Platzhalterdienst — die bleibt draußen, gui.py legt dann wie bei den
         # Updates das Site-Logo auf den Eintrag.
-        if 'placehold' in sThumbnail:
-            sThumbnail = ''
+        sThumbnail = '' if 'placehold' in sThumbnail else _poster(sThumbnail)
+        sYear = '' if isTvshow else _slugYear(sUrl)
         oGuiElement = cGuiElement(sName, SITE_IDENTIFIER, 'showSeasons' if isTvshow else 'showHosters')
         oGuiElement.setMediaType('tvshow' if isTvshow else 'movie')
         if sThumbnail:
             oGuiElement.setThumbnail(sThumbnail)
-        # Bedingungslos setzen, sonst erbt eine Kachel ohne Poster über den
-        # geteilten ParameterHandler das Bild der vorherigen.
-        params.setParam('sThumbnail', sThumbnail)
+        if sYear: oGuiElement.setYear(sYear)
+        # Bedingungslos und in der Folge von showEntries setzen: ohne Poster erbte eine Kachel sonst das der vorigen,
+        # und ein Film ist selbst der abspielbare Eintrag (Kodi fuehrt den Haken an der Adresse, wie sie gebaut ist).
         params.setParam('entryUrl', _absoluteUrl(sUrl))
         params.setParam('sName', sName)
+        params.setParam('sThumbnail', sThumbnail)
+        params.setParam('sYear', sYear)
         cGui().addFolder(oGuiElement, params, isTvshow, total)
     cGui().setView('tvshows' if isTvshow else 'movies')
     cGui().setEndOfDirectory()
@@ -439,15 +416,13 @@ def showSeasons():
         cGui().showInfo()
         return
     isDesc, sDesc = cParser.parseSingleResult(sHtmlContent, r'<div class="beschreibung"[^>]*>(.*?)</div>')
-    # Die Neu-Liste liefert keine Poster mit (reines Text-Markup) — dann kommt
-    # das Cover von der ohnehin geladenen Detailseite (og:image). Über den
-    # Parameter erben es auch die Episodenlisten. Platzhalter-Grafiken bleiben
-    # wie überall draußen, dann greift das Site-Logo.
-    if not sThumbnail:
-        isPoster, sPoster = cParser.parseSingleResult(sHtmlContent, _RE_OG_IMAGE)
-        if isPoster and 'placehold' not in sPoster:
-            sThumbnail = sPoster
-            params.setParam('sThumbnail', sThumbnail)
+    # Staffeln und Folgen tragen das Cover der geladenen Detailseite (og:image), nicht das der Liste: die Listen
+    # liefern je Art ein anderes, und an der Adresse der Folge führt Kodi Gesehen-Haken und Fortsetzen (sonst
+    # je Liste ein eigener Haken). Ohne Cover der Detailseite bleibt das Bild der Liste, ohne beides das Site-Logo.
+    isPoster, sPoster = cParser.parseSingleResult(sHtmlContent, _RE_OG_IMAGE)
+    if isPoster and 'placehold' not in sPoster:
+        sThumbnail = sPoster
+        params.setParam('sThumbnail', sThumbnail)
     total = len(aResult)
     for sSeason in aResult:
         oGuiElement = cGuiElement(cConfig().getLocalizedString(30512) + ' ' + str(sSeason), SITE_IDENTIFIER, 'showEpisodes')
@@ -480,6 +455,9 @@ def showEpisodes():
     if not isMatch:
         cGui().showInfo()
         return
+    # Das Jahr der Liste geht nicht mit in die Folge: bei Serien nennt nur die Suche eins — sonst trüge dieselbe Folge
+    # über die Suche eine andere Adresse und einen eigenen Gesehen-Haken. Unterhalb der Staffel liest es niemand.
+    params.setParam('sYear', '')
     total = len(aResult)
     for sEpisodeId, sEpisodeName, sEpisodeDesc, sEpisode in aResult:
         # Eine Form auf allen Sites ("S01E05 - Titel", cParser.episodeLabel)
@@ -522,29 +500,27 @@ def showHosters():
     else:
         isMatch, aResult = cParser.parse(sHtmlContent, _RE_MOVIE_HOSTER)
         if not isMatch: return hosters
-        for sHosterUrl, sQuality in aResult:
-            hosters = _addHoster(hosters, sHosterUrl, QUALITY_MAP.get(sQuality.lower(), ''))
+        for sHosterUrl, sText in aResult:
+            mLabel = re.search(_RE_QUALITY_LABEL, sText)
+            hosters = _addHoster(hosters, sHosterUrl, mLabel.group(1).strip() if mLabel else '')
     if hosters:
         hosters.append('getHosterUrl')
     return hosters
 
 
 def _addHoster(hosters, sHosterUrl, sQuality):
-    # Die Seite schreibt vereinzelt Mirror-Adressen mit nur einem Schraegstrich
-    # hinter 'https:' (belegt an Rick and Morty S1 E1). Ohne
-    # Reparatur haelt der Blocked-Check die Adresse fuer einen unbekannten
-    # Hoster und die Folge erscheint faelschlich ohne Quelle.
+    # Die Seite schreibt vereinzelt Mirror-Adressen mit nur einem Schraegstrich hinter 'https:' — ohne Reparatur
+    # haelt der Blocked-Check sie fuer einen unbekannten Hoster und die Folge erscheint ohne Quelle.
     sHosterUrl = re.sub(r'^(https?:)/+', r'\1//', sHosterUrl)
     # Der Blocked-Check bekommt die volle URL und liefert den Hostnamen zurueck.
-    # Das Label der Seite taugt dafuer nicht: bei Filmen steht dort der Hoster-Name,
-    # bei Folgen seine Domain — nur die URL ist in beiden Wegen verlaesslich.
+    # Das Label der Seite taugt dafuer nicht: es ist freier Text der Seite (bei Filmen mit der Qualitaet in
+    # Klammern) — nur die URL ist in beiden Wegen verlaesslich.
     isBlocked, sHosterName = cConfig().isBlockedHoster(sHosterUrl)  # Hoster aus settings.xml oder deaktivierten Resolver ausschließen
     if isBlocked: return hosters
-    sDisplayedName = sHosterName
+    hoster = {'link': sHosterUrl, 'name': sHosterName, 'displayedName': sHosterName, 'languageCode': ''}
     if sQuality:
-        sDisplayedName = '%s [I][%sp][/I]' % (sHosterName, sQuality)
-    hosters.append({'link': sHosterUrl, 'name': sHosterName, 'displayedName': sDisplayedName,
-                    'languageCode': '', 'quality': sQuality})
+        hoster.update({'displayedName': '%s [I][%s][/I]' % (sHosterName, sQuality), 'quality': sQuality})
+    hosters.append(hoster)
     return hosters
 
 

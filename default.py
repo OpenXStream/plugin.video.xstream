@@ -1,6 +1,21 @@
 # -*- coding: utf-8 -*-
 # Python 3
 
+def _errorPlace(aFrames, sAddonPath):
+    """Ort eines Fehlers fuer das Fehlerfenster: Datei ab dem Addon-Ordner und Zeile des letzten Schritts der
+    Aufrufkette, der in diesem Addon liegt — dort beginnt die Suche, auch wenn der Fehler erst in Pythons
+    Bibliothek oder in einem anderen Addon ausgeloest wurde."""
+    import os
+    sRoot = os.path.normcase(os.path.abspath(sAddonPath))
+    for frame in reversed(aFrames):
+        sFile = os.path.normcase(os.path.abspath(frame.filename))
+        if sFile.startswith(sRoot + os.sep):
+            return '%s:%d' % (sFile[len(sRoot) + 1:].replace(os.sep, '/'), frame.lineno)
+    # kein Schritt unter dem Addon-Ordner (der Ordner ist ueber einen anderen Pfad eingebunden): der letzte
+    # Schritt ueberhaupt, nur mit dem Dateinamen
+    return '%s:%d' % (os.path.basename(aFrames[-1].filename), aFrames[-1].lineno) if aFrames else ''
+
+
 def main():
     from xstream import parseUrl
     from resources.lib.tools import infoDialog
@@ -14,27 +29,25 @@ def main():
     from xbmcvfs import translatePath
 
     _addonPath_ = translatePath(cConfig().getAddonInfo('path'))
-    sys.path.append(join(_addonPath_, 'resources', 'lib'))
-    sys.path.append(join(_addonPath_, 'resources', 'lib', 'gui'))
-    sys.path.append(join(_addonPath_, 'resources', 'lib', 'handler'))
-    sys.path.append(join(_addonPath_, 'resources', 'art', 'sites'))
-    sys.path.append(join(_addonPath_, 'resources', 'art'))
     sys.path.append(join(_addonPath_, 'sites'))    
     
-    logger.debug('Start xStream Log, Version %s' % cConfig().getAddonInfo('version'))
-    logger.debug('Python-Version: %s' % platform.python_version())
 
     try:
         parseUrl()
     except Exception as e:
         if str(e) == 'UserAborted':
-            logger.debug('User aborted list creation');
+            logger.info('User aborted list creation')
         else:
             import traceback
+            import xbmc
             import xbmcgui
             logger.error(traceback.format_exc())
-            value = (str(e.__class__.__name__) + ' : ' + str(e), str(traceback.format_exc().splitlines()[-3].split('addons')[-1]))
-            dialog = xbmcgui.Dialog().ok(cConfig().getLocalizedString(257), str(value))
+            # Kopf: Kodis eigener Text „Fehler" (257), darunter „Klasse: Meldung" und der Ort im Addon.
+            # Die Meldung laeuft durch die Maske des Logs: der Text einer Ausnahme kann eine Adresse mit
+            # Schluessel oder den Kontonamen tragen.
+            sText = logger.mask('%s: %s' % (e.__class__.__name__, e))
+            sPlace = _errorPlace(traceback.extract_tb(e.__traceback__), _addonPath_)
+            xbmcgui.Dialog().ok(xbmc.getLocalizedString(257), sText + ('\n' + sPlace if sPlace else ''))
 
 if __name__ == "__main__":
     main()

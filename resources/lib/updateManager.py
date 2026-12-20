@@ -3,12 +3,13 @@
 
 import os
 import json
-import requests
+import base64
 import zipfile
 
-from requests.auth import HTTPBasicAuth
+from urllib.error import HTTPError
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 from resources.lib.config import cConfig
-from resources.lib.handler.requestHandler import cRequestHandler  # RandomUA() SSOT
+from resources.lib.handler.requestHandler import cRequestHandler, _sslContext  # userAgent(), certifi-Kontext fuer GitHub
 from resources.lib.tools import infoDialog
 from resources.lib.logger import logger
 from xbmc import executebuiltin
@@ -35,8 +36,7 @@ def UpdateResolve(username, resolve_dir, resolve_id, branch, token):
     REMOTE_PLUGIN_DOWNLOADS = "https://api.github.com/repos/%s/%s/zipball/%s" % (username, resolve_dir, branch)
     INSTALL_PATH = translatePath(os.path.join('special://home/addons/', '%s') % resolve_id)
 
-    auth = HTTPBasicAuth(username, token)
-    sessionUA = cRequestHandler.RandomUA()  # EIN einheitlicher UA fuer alle Requests dieses Laufs 
+    auth = 'Basic ' + base64.b64encode(('%s:%s' % (username, token)).encode('latin1')).decode('ascii')
     logger.info('%s: - Search for updates.' % resolve_id)
     try:
         ADDON_DIR = translatePath(os.path.join('special://userdata/addon_data/', '%s') % resolve_id)
@@ -44,11 +44,11 @@ def UpdateResolve(username, resolve_dir, resolve_id, branch, token):
         LOCAL_FILE_NAME_PLUGIN = os.path.join(ADDON_DIR, 'update-' + resolve_id + '.zip')
         if not os.path.exists(ADDON_DIR): os.mkdir(ADDON_DIR)
 
-        commitXML = _getXmlString(REMOTE_PLUGIN_COMMITS, auth, sessionUA)
+        commitXML = _getXmlString(REMOTE_PLUGIN_COMMITS, auth)
         if commitXML:
             # Direkter Install: ZIP wird in doUpdate() direkt nach INSTALL_PATH entpackt.
             # Kein Packages-Umweg + kein make_archive/unpack_archive Roundtrip mehr.
-            isTrue = commitUpdate(commitXML, LOCAL_PLUGIN_VERSION, REMOTE_PLUGIN_DOWNLOADS, INSTALL_PATH, resolve_id, LOCAL_FILE_NAME_PLUGIN, auth, sessionUA)
+            isTrue = commitUpdate(commitXML, LOCAL_PLUGIN_VERSION, REMOTE_PLUGIN_DOWNLOADS, INSTALL_PATH, resolve_id, LOCAL_FILE_NAME_PLUGIN, auth)
 
             if isTrue is True:
                 logger.info('%s: - update completed.' % resolve_id)
@@ -63,12 +63,12 @@ def UpdateResolve(username, resolve_dir, resolve_id, branch, token):
         logger.error('%s: - Error updating!' % resolve_id)
         return False
 
-def commitUpdate(onlineFile, offlineFile, downloadLink, LocalDir, plugin_id, localFileName, auth, sessionUA):
+def commitUpdate(onlineFile, offlineFile, downloadLink, LocalDir, plugin_id, localFileName, auth):
     try:
         jsData = json.loads(onlineFile)
         if not os.path.exists(offlineFile) or open(offlineFile).read() != jsData['sha']:
             logger.info('%s: - Start updating!' % plugin_id)
-            isTrue = doUpdate(LocalDir, downloadLink, plugin_id, localFileName, auth, sessionUA)
+            isTrue = doUpdate(LocalDir, downloadLink, plugin_id, localFileName, auth)
             if isTrue is True:
                 try:
                     open(offlineFile, 'w').write(jsData['sha'])
@@ -85,11 +85,31 @@ def commitUpdate(onlineFile, offlineFile, downloadLink, LocalDir, plugin_id, loc
         return False
 
 
-def doUpdate(LocalDir, REMOTE_PATH, Title, localFileName, auth, sessionUA):
+class _Weiterleitung(HTTPRedirectHandler):
+    # 308 wie 307: urllib folgt dem Code erst ab Python 3.11, Kodi 21 bringt unter Windows und Xbox Python 3.8 mit
+    http_error_308 = HTTPRedirectHandler.http_error_302
+
+    def redirect_request(self, req, fp, code, msg, hdrs, newurl):
+        return HTTPRedirectHandler.redirect_request(self, req, fp, 307 if code == 308 else code, msg, hdrs, newurl)
+
+
+def _githubGet(url, auth, timeout):
+    """GET an GitHub: (Status, Rumpf), auch bei einem Fehlerstatus. Den Login bekommt nur der erste Abruf, nicht die
+    Weiterleitung des zipball zum Download-Host; Zertifikate aus certifi."""
+    req = Request(url, headers={'User-Agent': cRequestHandler.userAgent()})
+    req.add_unredirected_header('Authorization', auth)
     try:
-        response = requests.get(REMOTE_PATH, auth=auth, headers={'User-Agent': sessionUA}, timeout=8)
-        if response.status_code == 200:
-            open(localFileName, "wb").write(response.content)
+        with build_opener(HTTPSHandler(context=_sslContext(True)), _Weiterleitung()).open(req, timeout=timeout) as resp:
+            return resp.status, resp.read()
+    except HTTPError as e:
+        return e.code, e.read()
+
+
+def doUpdate(LocalDir, REMOTE_PATH, Title, localFileName, auth):
+    try:
+        status, content = _githubGet(REMOTE_PATH, auth, 8)
+        if status == 200:
+            open(localFileName, "wb").write(content)
         else:
             return False
         updateFile = zipfile.ZipFile(localFileName)
@@ -105,8 +125,8 @@ def doUpdate(LocalDir, REMOTE_PATH, Title, localFileName, auth, sessionUA):
                     _skipped += 1
                     continue  # Fremd-Addon (.xxx, smr_link_tester) oder Repo-Root -> ignorieren
                 dest = os.path.join(LocalDir, "/".join(parts[parts.index(Title) + 1:]))
-                # Mit Trenner pruefen: ohne ihn galt auch ein Nachbarordner mit gleichem Namensanfang
-                # (script.module.resolveurl-x ueber '..') als innen — 02.11.2026 nachgestellt
+                # Mit Trenner pruefen: ohne ihn gilt ein Nachbarordner mit gleichem Namensanfang
+                # (script.module.resolveurl-x ueber '..') als innen
                 if not os.path.abspath(dest).startswith(os.path.abspath(LocalDir) + os.sep):
                     _skipped += 1
                     continue  # skip entries that escape target directory
@@ -130,9 +150,9 @@ def doUpdate(LocalDir, REMOTE_PATH, Title, localFileName, auth, sessionUA):
         return False
 
 
-def _getXmlString(xml_url, auth, sessionUA):
+def _getXmlString(xml_url, auth):
     try:
-        xmlString = requests.get(xml_url, auth=auth, headers={'User-Agent': sessionUA}, timeout=4).content
+        xmlString = _githubGet(xml_url, auth, 4)[1]
         if "sha" in json.loads(xmlString):
             return xmlString
         else:

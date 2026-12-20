@@ -10,10 +10,6 @@ msgctxt "#30002"
 msgid "Preferred language"
 msgstr "Bevorzugte Sprache"
 
-msgctxt "#30004"
-msgid "Load TMDB info"
-msgstr "TMDB Infos laden"
-
 msgctxt "#30005"
 msgid "Hoster selection"
 msgstr "Hoster-Auswahl"
@@ -226,10 +222,6 @@ msgctxt "#30241"
 msgid "Info"
 msgstr "Informationen"
 
-msgctxt "#30242"
-msgid "Action(info)"
-msgstr "Action(Informationen)"
-
 msgctxt "#30243"
 msgid "More sources"
 msgstr "Weitere Quellen"
@@ -246,14 +238,6 @@ msgctxt "#30259"
 msgid "Error retrieving URL:"
 msgstr "Fehler beim Abrufen der URL:"
 
-msgctxt "#30260"
-msgid "Your internet provider is blocking access to this site."
-msgstr "Dein Internetanbieter blockiert den Zugriff auf diese Seite."
-
-msgctxt "#30261"
-msgid "Fix: enable Settings > Network > 'Bypass DNS block' - or set a different DNS server in your router (e.g. google 'Fritzbox change DNS')."
-msgstr "Abhilfe: Einstellungen > Netzwerk > 'DNS-Sperre umgehen' einschalten - oder im Router einen anderen DNS-Server eintragen (z.B. nach 'Fritzbox DNS ändern' googeln)."
-
 msgctxt "#30265"
 msgid "xStream Support Info"
 msgstr "xStream Support Info"
@@ -265,10 +249,6 @@ msgstr "Plattform:"
 msgctxt "#30267"
 msgid "Support Info"
 msgstr "Support Info"
-
-msgctxt "#30277"
-msgid "Auto Domain Update"
-msgstr "Auto Domain Update"
 
 msgctxt "#30278"
 msgid "Current domain"
@@ -309,10 +289,6 @@ msgstr "Timeout in Sek"
 msgctxt "#30404"
 msgid "Exclude hosters"
 msgstr "Hoster ausschließen"
-
-msgctxt "#30405"
-msgid "HTML cache cleared"
-msgstr "HTML Cache geleert"
 
 msgctxt "#30411"
 msgid " [I](Reboot required!)[/I]"
@@ -416,10 +392,6 @@ msgctxt "#30518"
 msgid "All Series"
 msgstr "Alle Serien"
 
-msgctxt "#30519"
-msgid "Popular"
-msgstr "Beliebt"
-
 msgctxt "#30520"
 msgid "Search"
 msgstr "Suche"
@@ -487,7 +459,7 @@ msgstr "Im Trend"
 ############### Site Plugins ###############
 
 msgctxt "#30700"
-msgid "Aniworld"
+msgid "AniWorld"
 msgstr ""
 
 msgctxt "#30702"
@@ -495,11 +467,11 @@ msgid "FilmPalast"
 msgstr ""
 
 msgctxt "#30703"
-msgid "Burning Series"
-msgstr "Burning Series"
+msgid "BurningSeries"
+msgstr ""
 
 msgctxt "#30704"
-msgid "HD-Filme"
+msgid "HD Filme"
 msgstr ""
 
 msgctxt "#30705"
@@ -534,15 +506,15 @@ msgctxt "#30725"
 msgid "Streamcloud"
 msgstr ""
 
+msgctxt "#30727"
+msgid "API Site"
+msgstr "API Seite"
+
 msgctxt "#30728"
 msgid "Moflix-Stream"
 msgstr ""
 
 ############### Genre ###############
-
-msgctxt "#30813"
-msgid "New"
-msgstr "Neues"
 
 msgctxt "#30814"
 msgid "A-Z"
@@ -581,8 +553,12 @@ msgid "CloudFlare protection active"
 msgstr "CloudFlare-Schutz aktiv"
 
 msgctxt "#30835"
-msgid "TMDB API Key (optional)"
-msgstr "TMDB API Key (optional)"
+msgid "TMDB API Key"
+msgstr "TMDB API Key"
+
+msgctxt "#30836"
+msgid "No TMDB API Key – please enter one in the settings"
+msgstr "Kein TMDB API Key – bitte in den Einstellungen eintragen"
 
 msgctxt "#30838"
 msgid "AnimeToast"
@@ -601,8 +577,8 @@ msgid "Vavoo TV - No Channels Found"
 msgstr "Vavoo TV - Keine Sender gefunden"
 
 msgctxt "#30852"
-msgid "Channels for %s not loaded.\nTry again in a moment."
-msgstr "Sender für %s nicht geladen.\nVersuch es gleich nochmal."
+msgid "Channels for %s not loaded.\nTry again later."
+msgstr "Sender für %s nicht geladen.\nVersuch es später nochmal."
 
 msgctxt "#30853"
 msgid "Vavoo TV - Channel Not Found"
@@ -863,3 +839,31 @@ msgstr "IP nicht in der IP-Liste des Kontos freigegeben"
 msgctxt "#30921"
 msgid "Hoster not responding right now"
 msgstr "Hoster antwortet gerade nicht"
+
+msgctxt "#30922"
+msgid "No secure connection to"
+msgstr "Keine sichere Verbindung zu"
+
+msgctxt "#30923"
+msgid "SSL certificate error"
+msgstr "SSL Zertifikatsfehler"
+
+msgctxt "#30924"
+msgid "Verify SSL certificates"
+msgstr "SSL Zertifikate prüfen"
+
+msgctxt "#30925"
+msgid "Unknown"
+msgstr "Unbekannt"
+
+msgctxt "#30926"
+msgid "Charts"
+msgstr "Charts"
+
+msgctxt "#30927"
+msgid "Flixitv"
+msgstr "Flixitv"
+
+msgctxt "#30928"
+msgid "All Content"
+msgstr "Alle Inhalte"

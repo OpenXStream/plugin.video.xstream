@@ -1,13 +1,9 @@
 # -*- coding: utf-8 -*-
 # Python 3
 
-# TMDB-basierte Discovery mit Bridge zu xStream's searchAlter ('Weitere Quellen').
-# User browst TMDB-Daten (Filme/Serien/Schauspieler), bei Klick auf einen
-# Eintrag wird der Titel gecleant an xStream's searchAlter-System-Funktion
-# weitergegeben — die sucht durch alle aktivierten Site-Plugins. Kein Hoster
-# wird hier direkt aufgeloest — daher SITE_GLOBAL_SEARCH=False.
-# Trailer + Erweiterte Info werden automatisch als Kontext-Menue von
-# xStream's __createContextMenu hinzugefuegt sobald setMediaType gesetzt ist.
+# TMDB-basierte Discovery mit Bruecke zu xStreams searchAlter (Weitere Quellen): ein Klick reicht den bereinigten
+# Titel an searchAlter, das alle aktivierten Site-Plugins durchsucht — hier wird kein Hoster aufgeloest
+# (SITE_GLOBAL_SEARCH=False). Trailer und Erweiterte Info haengt __createContextMenu an, sobald setMediaType steht.
 
 import datetime
 import re
@@ -29,16 +25,9 @@ SITE_NAME = 'TMDB Browser'
 SITE_GLOBAL_SEARCH = False
 ACTIVE = True  # fester Bestandteil — kein User-Toggle mehr, immer aktiv
 
-# Bewusst kein DOMAIN/URL_MAIN — die TMDB-API-Adresse steckt in cTMDB, ein
-# Domain-Wechsel durch den Nutzer ist nicht noetig. Das Modul liegt nicht unter
-# sites/: der Domain-Check und die Site-Schleife des Hauptmenues sehen es nicht,
-# es gibt keine plugin_tmdb_browser.domain / _checkdomain Settings, und der
-# Menuepunkt kommt fest aus tmdbBrowserGuiElement() in xstream.py.
-# Sein Logo liegt dagegen wie die Site-Logos unter art/sites/<SITE_IDENTIFIER>.png:
-# nur dort findet es der Logo-Rueckfall in gui.createListItem, der jede Ebene des
-# Browsers bebildert (Menues, Listen, Weiter-Eintraege). Der trumb-Parameter traegt
-# nur das Bild des angeklickten Eintrags selbst — ein Logo unter art/ kaeme nur in
-# der obersten Ebene an, darunter stuende der Standard-Ordner.
+# Bewusst kein DOMAIN/URL_MAIN (die TMDB-Adresse steckt in cTMDB) und nicht unter sites/: Domain-Check und
+# Site-Schleife sehen es nicht, der Menuepunkt kommt aus tmdbBrowserGuiElement() in xstream.py. Das Logo liegt
+# unter art/sites/<SITE_IDENTIFIER>.png — nur dort findet es der Logo-Rueckfall in gui.createListItem fuer jede Ebene.
 
 
 
@@ -47,15 +36,9 @@ ACTIVE = True  # fester Bestandteil — kein User-Toggle mehr, immer aktiv
 # ═══════════════════════════════════════════════════════════════════
 
 def load():
-    """Top-Menue: Filme / Serien / Schauspieler.
-
-    Kein Suche-Eintrag — die globale Suche existiert eine Ebene drueber im
-    xStream-Hauptmenue.
-
-    clearProperty fuer personQuery: beim Betreten des Menues den gemerkten
-    Schauspieler-Suchbegriff verwerfen (showPersonsMenu setzt ihn), sonst
-    zeigt der naechste 'Schauspieler'-Klick wortlos das alte Ergebnis statt
-    die Tastatur — gleiche Mechanik wie lastSearchText in den Site-Files.
+    """Top-Menue: Filme / Serien / Schauspieler (kein Suche-Eintrag, die globale Suche steht eine Ebene drueber).
+    clearProperty fuer personQuery: beim Betreten den gemerkten Schauspieler-Suchbegriff verwerfen, sonst zeigte der
+    naechste 'Schauspieler'-Klick das alte Ergebnis statt der Tastatur (wie lastSearchText in den Site-Files).
     """
     logger.info('Load %s' % SITE_NAME)
     xbmcgui.Window(10000).clearProperty('xstream.tmdb_browser.personQuery')
@@ -73,11 +56,8 @@ def load():
 # ═══════════════════════════════════════════════════════════════════
 
 def showMoviesMenu():
-    """10 Browse-Kategorien fuer Filme — analog xShip navigator.
-
-    Reihenfolge: Pinned (Im Kino/Neu für Daheim) → Streaming-Anbieter → Aktuell-Tier
-    (Heute im Trend) → Browse-Tier (Genres/Jahr) → Bestenlisten-Tier
-    (Beliebt/Bestes Einspielergebnis/Am besten bewertet/Meiste Bewertungen).
+    """10 Browse-Kategorien fuer Filme: Pinned (Im Kino/Neu für Daheim) → Streaming-Anbieter → Heute im Trend →
+    Genres/Jahr → Bestenlisten (Beliebt/Bestes Einspielergebnis/Am besten bewertet/Meiste Bewertungen).
     """
     logger.info('%s: showMoviesMenu' % SITE_NAME)
     oGui = cGui()
@@ -118,11 +98,8 @@ def showMoviesMenu():
 # ═══════════════════════════════════════════════════════════════════
 
 def showTVShowsMenu():
-    """10 Browse-Kategorien fuer Serien — analog xShip navigator.
-
-    Reihenfolge: Pinned (Neu/Laufend/Abgeschlossen) → Streaming-Anbieter →
-    Aktuell-Tier (Heute im Trend) → Browse-Tier (Genres/Jahr) → Bestenlisten-Tier
-    (Beliebt/Am besten bewertet/Meiste Bewertungen).
+    """10 Browse-Kategorien fuer Serien: Pinned (Neu/Laufend/Abgeschlossen) → Streaming-Anbieter → Heute im Trend →
+    Genres/Jahr → Bestenlisten (Beliebt/Am besten bewertet/Meiste Bewertungen).
     """
     logger.info('%s: showTVShowsMenu' % SITE_NAME)
     oGui = cGui()
@@ -150,7 +127,9 @@ def showTVShowsMenu():
 
     # Bestenlisten-Tier
     _addListingEntry(oGui, cConfig().getLocalizedString(30874), 'tv', 'sort_by=popularity.desc')
-    _addListingEntry(oGui, cConfig().getLocalizedString(30890), 'tv', 'sort_by=vote_average.desc')
+    # ab 250 Stimmen wie bei den Filmen (toprated): mit der allgemeinen Grenze von 20 stand auf der ersten Seite,
+    # was kaum jemand bewertet hat
+    _addListingEntry(oGui, cConfig().getLocalizedString(30890), 'tv', 'vote_count.gte=250&sort_by=vote_average.desc')
     _addListingEntry(oGui, cConfig().getLocalizedString(30891), 'tv', 'sort_by=vote_count.desc')
 
     oGui.setEndOfDirectory()
@@ -175,6 +154,8 @@ def showGenresTV():
 def _renderGenres(media_type):
     oGui = cGui()
     genres = _getGenres(media_type)
+    if not genres:
+        oGui.showInfo()   # TMDB nicht erreichbar oder keine Liste: melden statt stumm, wie showListings
     for g in genres:
         _addListingEntry(oGui, g['name'], media_type,
                          'with_genres=%s&sort_by=popularity.desc' % g['id'])
@@ -182,14 +163,8 @@ def _renderGenres(media_type):
 
 
 def _getGenres(media_type):
-    """TMDB-Genre-Liste ueber cTMDB.getGenreList — dieselbe Quelle, aus der die
-    TMDB-Infos der Listen ihre Genre-Namen nehmen.
-
-    media_type: 'movie' oder 'tv'
-    Returns: list[dict] mit 'id' + 'name'
-
-    Bei API-Fehler/Outage: leere Liste (User sieht leeres Menue statt
-    eines kuratierten Fallback der beim Klick eh wieder API braucht).
+    """TMDB-Genre-Liste ueber cTMDB.getGenreList (dieselbe Quelle wie die Genre-Namen der Listen): list[dict] mit
+    'id' + 'name' fuer 'movie' oder 'tv'; bei API-Fehler eine leere Liste statt eines kuratierten Rueckfalls.
     """
     try:
         return cTMDB().getGenreList(media_type)
@@ -203,20 +178,14 @@ def _getGenres(media_type):
 # ═══════════════════════════════════════════════════════════════════
 
 def _getWatchProviders(media_type):
-    """TMDB-Watch-Provider-Liste fuer DE-Region via API.
-
-    media_type: 'movie' oder 'tv'
-    Returns: list[dict] mit 'provider_id', 'provider_name', 'display_priority'
-             sortiert nach display_priority (TMDBs eigene Reihenfolge)
-
-    Bei API-Fehler/Outage: leere Liste.
+    """TMDB-Watch-Provider-Liste fuer die Region DE ('movie' oder 'tv'): list[dict] mit 'provider_id',
+    'provider_name', 'display_priority', sortiert nach display_priority; bei API-Fehler eine leere Liste.
     """
     action = 'watch/providers/%s' % media_type
     try:
         data = cTMDB()._call(action, append_to_response='watch_region=DE')
         if data and 'results' in data and data['results']:
-            # Nach display_priority (DE) sortieren — die API-Antwort kam am 14.10.2026
-            # zwar schon in dieser Reihenfolge (196 Anbieter), zugesagt ist das nirgends
+            # Nach display_priority (DE) sortieren — die API liefert meist schon so, zugesagt ist das nirgends
             providers = data['results']
             providers.sort(key=lambda p: p.get('display_priorities', {}).get('DE', 999))
             return providers
@@ -226,9 +195,7 @@ def _getWatchProviders(media_type):
 
 
 def showStreamingProviders():
-    """Submenu mit DE-Watch-Providern via TMDB-API.
-
-    Klick auf einen Provider fuehrt zu Listings mit
+    """Submenu mit DE-Watch-Providern via TMDB-API; Klick auf einen Provider fuehrt zu Listings mit
     with_watch_providers=<id>&watch_region=DE.
     """
     p = ParameterHandler()
@@ -239,7 +206,10 @@ def showStreamingProviders():
         return
     logger.info('%s: showStreamingProviders (%s)' % (SITE_NAME, media_type))
     oGui = cGui()
-    for prov in _getWatchProviders(media_type):
+    providers = _getWatchProviders(media_type)
+    if not providers:
+        oGui.showInfo()   # melden statt stumm, wie showListings
+    for prov in providers:
         url = 'with_watch_providers=%d&watch_region=DE&sort_by=popularity.desc' % prov['provider_id']
         _addListingEntry(oGui, prov['provider_name'], media_type, url)
     oGui.setEndOfDirectory()
@@ -280,13 +250,8 @@ def _renderYears(media_type):
 # ═══════════════════════════════════════════════════════════════════
 
 def showListings():
-    """Generischer TMDB-discover-Renderer.
-
-    URL-Params (via ParameterHandler):
-        media_type: 'movie' oder 'tv'
-        tmdb_url: TMDB-discover-Parameter ODER Keyword (kino/kinotheater/popular/toprated/tvneu)
-                  ODER der Trending-Sentinel '__trending_day__'
-        tmdb_page: Seitenzahl (default '1')
+    """Generischer TMDB-discover-Renderer. URL-Params: media_type 'movie'/'tv', tmdb_url (discover-Parameter, Keyword
+    kino/kinotheater/popular/toprated/tvneu oder der Trending-Sentinel '__trending_day__'), tmdb_page (default '1').
     """
     p = ParameterHandler()
     media_type = p.getValue('media_type')
@@ -326,16 +291,9 @@ def showListings():
 
 
 def _resolveListingUrl(raw_url, media_type):
-    """Keyword (kino/kinotheater/popular/toprated/tvneu) zu echter Discover-URL.
-    Andere URLs sind direkte TMDB-discover-Parameter und werden durchgereicht.
-
-    Plus: ergaenzt fehlende Quality-Filter (Muster aus xShip) damit
-    keine russischen No-Name-Filme oder Adult-Content auftauchen:
-      - region=DE (die TMDB-Sprache ist fest Deutsch)
-      - include_adult=false
-      - include_video=false (movie only)
-      - vote_count.gte=20 (mindestens 20 Bewertungen)
-      - release_date.lte=heute (movie + with_release_type)
+    """Keyword (kino/kinotheater/popular/toprated/tvneu) zu echter Discover-URL, andere Parameter unveraendert; dazu
+    fehlende Quality-Filter gegen No-Name- und Adult-Inhalte: region=DE, include_adult=false, include_video=false
+    (movie), vote_count.gte=20, release_date.lte=heute (movie + with_release_type).
     """
     today = datetime.datetime.today()
     today_str = today.strftime('%Y-%m-%d')
@@ -365,11 +323,8 @@ def _resolveListingUrl(raw_url, media_type):
 
     # Quality-Filter ergaenzen wo noch nicht vorhanden
     extras = []
-    # region=DE: nur bei Discover-URLs, nicht bei Streaming-Anbieter-Listings
-    # (watch_region=DE filtert dort schon — region=DE waere Doppel-Filter und
-    #  wuerde non-DE-Release-Filme wie Squid Game etc. rausfiltern). Bis zum
-    # 25.10.2026 hing das an der Einstellung "TMDB Sprache" = Deutsch; die ist
-    # ausgebaut, die TMDB-Sprache ist fest Deutsch (api.py).
+    # region=DE nur bei Discover-URLs, nicht bei Streaming-Anbieter-Listings: watch_region=DE filtert dort schon,
+    # region=DE waere Doppel-Filter und wuerfe Filme ohne DE-Release raus (die TMDB-Sprache ist fest Deutsch).
     if 'watch_region=' not in base and 'region=' not in base:
         extras.append('region=DE')
     if 'include_adult=' not in base:
@@ -387,15 +342,9 @@ def _resolveListingUrl(raw_url, media_type):
 
 
 def _renderListingItem(oGui, item, media_type):
-    """TMDB-Result als GuiElement rendern.
-
-    Klick fuehrt direkt zu xStream's 'searchAlter' (Weitere Quellen) — das ist
-    die existierende System-Funktion die durch alle aktivierten Plugins sucht.
-    searchAlter cuttet selbst Klammer-Jahr, Staffel-/Season-Formen und die Zusaetze
-    der Seite. Wir ersetzen vorher den Em-Dash (das macht searchAlter nicht, siehe
-    _cleanTitleForSearch).
-
-    setMediaType triggert xStream's __createContextMenu fuer Trailer + Erweiterte Info.
+    """TMDB-Result als GuiElement: der Klick fuehrt zu xStreams searchAlter (Weitere Quellen, sucht durch alle
+    aktivierten Plugins und schneidet selbst Klammer-Jahr, Staffelformen und Zusaetze); hier nur der Em-Dash
+    (_cleanTitleForSearch). setMediaType loest __createContextMenu fuer Trailer + Erweiterte Info aus.
     """
     if media_type == 'movie':
         title = item.get('title', '')
@@ -442,16 +391,16 @@ def _renderListingItem(oGui, item, media_type):
     el.setItemValues(itemValues)
 
     # Params fuer searchAlter (System-Funktion erwartet 'searchTitle')
-    p = ParameterHandler()
+    p = _paramsOhneBild()
     p.setParam('searchTitle', sCleanTitle)
 
     oGui.addFolder(el, p, bIsFolder=True)
 
 
 def _addPaginationEntry(oGui, media_type, raw_url, next_page, total_pages):
-    """Naechste-Seite-Eintrag am Listenende — gleicher Text und gleiche
-    Seitenlage wie in den Site-Files (Anzeigetext 30279, "(x/y)" ueber
-    cGui.pageInfo); vorher stand hier ein fest deutscher Titel."""
+    """Naechste-Seite-Eintrag am Listenende — gleicher Text und gleiche Seitenlage wie in den Site-Files
+    (Anzeigetext 30279, "(x/y)" ueber cGui.pageInfo).
+    """
     p = ParameterHandler()
     p.setParam('media_type', media_type)
     p.setParam('tmdb_url', raw_url)
@@ -467,12 +416,9 @@ def _addPaginationEntry(oGui, media_type, raw_url, next_page, total_pages):
 # ═══════════════════════════════════════════════════════════════════
 
 def showPersonsMenu():
-    """Schauspieler-Suche -> Personen-Liste -> Filmography -> searchAlter.
-
-    Pagination via URL-Param 'query' (Naechste-Seite-Eintrag traegt das mit).
-    Direkter Klick auf 'Schauspieler' im Top-Menue: Cache pruefen — wenn
-    vorhanden, cached Begriff nutzen (Detail-Zurueck zeigt direkt Treffer).
-    Sonst Tastatur.
+    """Schauspieler-Suche -> Personen-Liste -> Filmography -> searchAlter; Pagination ueber den URL-Param 'query'.
+    Direkter Klick auf 'Schauspieler': ein gemerkter Begriff wird genutzt (Detail-Zurueck zeigt die Treffer),
+    sonst kommt die Tastatur.
     """
     p = ParameterHandler()
     sQuery = p.getValue('query')  # Pagination-Variante: query in URL-Param
@@ -502,9 +448,8 @@ def showPersonsMenu():
         logger.info('%s: keine Personen-Treffer fuer "%s"' % (SITE_NAME, sQuery))
         # Cache leeren, damit der naechste Klick wieder das Keyboard oeffnet
         win.clearProperty('xstream.tmdb_browser.personQuery')
-        # Nulltreffer MELDEN statt stumm ein leeres Verzeichnis zu zeigen — die
-        # globale Suche und alle Site-Suchen melden seit dem 01.09.2026, nur dieser
-        # Weg blieb stumm (02.09.2026).
+        # Nulltreffer MELDEN statt stumm ein leeres Verzeichnis zu zeigen —
+        # wie die globale Suche und alle Site-Suchen.
         cGui().showInfo()
         cGui().setEndOfDirectory()
         return
@@ -512,7 +457,7 @@ def showPersonsMenu():
     oGui = cGui()
     rendered = 0
     for person in data['results']:
-        # Nur Schauspieler — Regisseure/Producer/etc. rausfiltern (xShip-Pattern)
+        # Nur Schauspieler — Regisseure/Producer/etc. rausfiltern
         if person.get('known_for_department') != 'Acting':
             continue
         _renderPersonItem(oGui, person)
@@ -575,10 +520,8 @@ def _addPersonPaginationEntry(oGui, sQuery, next_page, total_pages):
 
 
 def showPersonCredits():
-    """Filmography einer Person — Movies + TV combined.
-
-    TMDB liefert oft 50-200+ Eintraege auf einen Schlag — wir paginieren
-    client-seitig in 30er-Bloecken (combined_credits hat keine Server-Pagination).
+    """Filmography einer Person (Movies + TV): TMDB liefert oft 50-200+ Eintraege auf einmal, combined_credits
+    hat keine Server-Pagination — deshalb client-seitig in 30er-Bloecken.
     """
     p = ParameterHandler()
     person_id = p.getValue('person_id')
@@ -596,25 +539,35 @@ def showPersonCredits():
 
     if not data or 'cast' not in data or not data['cast']:
         logger.info('%s: keine Credits fuer person_id=%s' % (SITE_NAME, person_id))
+        cGui().showInfo()   # melden statt stumm, wie showListings
         cGui().setEndOfDirectory()
         return
 
     # Filtern + Sortieren
     cast = []
+    seen = set()
     for c in data['cast']:
-        # Voice/uncredited/rumored Rollen rausfiltern (xShip-Pattern)
+        # Voice/uncredited/rumored Rollen rausfiltern
         character = c.get('character', '') or ''
         if any(tag in character.lower() for tag in ('voice', 'rumored', 'uncredited')):
             continue
+        # Erwachsenen-Titel bleiben draussen wie in den uebrigen Listen: dort filtert TMDB selbst
+        # (include_adult=false), diese Abfrage kennt den Schalter nicht
+        if c.get('adult'):
+            continue
+        # Jeder Titel einmal: TMDB fuehrt eine Serie je Rolle
+        key = (c.get('media_type'), c.get('id'))
+        if key in seen:
+            continue
+        seen.add(key)
         cast.append(c)
-    # Sortieren: vote_average desc, dann popularity desc
-    cast.sort(key=lambda x: (
-        x.get('vote_average') or 0,
-        x.get('popularity') or 0,
-    ), reverse=True)
+    # Die meisten Stimmen zuerst, wie die Personenliste im Info-Fenster (info.py) — nach dem Schnitt standen Titel
+    # mit ein, zwei Stimmen vor den bekannten
+    cast.sort(key=lambda x: x.get('vote_count') or 0, reverse=True)
 
     if not cast:
         logger.info('%s: nach Filter keine Credits mehr fuer person_id=%s' % (SITE_NAME, person_id))
+        cGui().showInfo()
         cGui().setEndOfDirectory()
         return
 
@@ -640,7 +593,7 @@ def showPersonCredits():
 def _addCreditsPaginationEntry(oGui, person_id, person_name, next_offset, total):
     """Naechste-Seite-Eintrag fuer die Filmografie (das Addon schneidet die
     vollstaendige Liste selbst in 30er-Bloecke, die Seitenzahl ist also bekannt)."""
-    p = ParameterHandler()
+    p = _paramsOhneBild()
     p.setParam('person_id', person_id)
     p.setParam('person_name', person_name)
     p.setParam('offset', str(next_offset))
@@ -654,20 +607,9 @@ def _addCreditsPaginationEntry(oGui, person_id, person_name, next_offset, total)
 # ═══════════════════════════════════════════════════════════════════
 
 def _cleanTitleForSearch(sTitle):
-    """TMDB-Titel fuer xStream's searchAlter bereinigen.
-
-    Cuttet was searchAlter NICHT cuttet:
-      - Em-Dash '—' zu normalem Bindestrich '-'
-        (Streaming-Sites haben quasi nie Em-Dash, fast immer normalen Bindestrich)
-
-    Behaelt:
-      - Doppelpunkt ':' (z.B. 'Star Wars: Maul - Shadow Lord' bleibt komplett)
-
-    searchAlter cuttet selbst:
-      - Klammer-Jahr '(2025)'
-      - Staffel-Formen der Seiten ("- Staffel 3", "- 2 Staffel", "(S05E01)") per Regex
-      - englische Season-Formen, S01E02 und die Tokens ' S0'/' E0' (cParser.stripSeasonForms)
-      - Zusaetze der Seite wie Ger Sub, (US), *Subbed* (cParser.stripTitleNotes)
+    """TMDB-Titel fuer xStreams searchAlter bereinigen: Em-Dash '—' wird '-' (Streaming-Sites schreiben fast immer den
+    normalen Bindestrich), der Doppelpunkt bleibt. Klammer-Jahr, Staffelformen und Zusaetze der Seite schneidet
+    searchAlter selbst (cParser.stripSeasonForms, cParser.stripTitleNotes).
     """
     if not sTitle:
         return ''
@@ -680,6 +622,13 @@ def _cleanTitleForSearch(sTitle):
 #   Helper
 # ═══════════════════════════════════════════════════════════════════
 
+def _paramsOhneBild():
+    """Parameter des Aufrufs ohne das Bild des angeklickten Eintrags (trumb): in der Titelliste einer Person
+    ist es ihr Foto — ohne trumb greift auf jeder Seite gleich der Logo-Rueckfall in gui.createListItem.
+    """
+    return ParameterHandler().copy(without=('trumb',))
+
+
 def _addNavEntry(oGui, title, function):
     """Helper: einfacher Folder-Eintrag (kein media_type, navigations-only)."""
     el = cGuiElement()
@@ -690,12 +639,8 @@ def _addNavEntry(oGui, title, function):
 
 
 def _addListingEntry(oGui, title, media_type, url):
-    """Helper: Folder-Eintrag fuer showListings().
-
-    Param-Name 'tmdb_url' (nicht 'url') vermeidet Kollision mit xStream's
-    Konvention wo 'url' fuer Hoster-URLs steht. Wuerde sonst durch
-    ParameterHandler-init aus sys.argv[2] in Plugin-Search-Calls polluten
-    und showHosters(url) crashen lassen.
+    """Helper: Folder-Eintrag fuer showListings(). Param-Name 'tmdb_url' (nicht 'url'): 'url' steht in xStream fuer
+    Hoster-URLs; die Treffer erben nichts vom Aufruf (ParameterHandler._ignoreCall), der Name bleibt in den Adressen.
     """
     el = cGuiElement()
     el.setTitle(title)

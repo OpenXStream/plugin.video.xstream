@@ -1,23 +1,8 @@
 # -*- coding: utf-8 -*-
 # Python 3
-# ------------------------------------------------------------------------------
-# kellerkino — reine Filmseite (WordPress, alles serverseitig gerendert).
-#
-# Die Hosterlinks stehen fertig im HTML der Detailseite: je Player-Reiter ein
-# Panel (data-nfo-player-panel / data-nfo-player-label) mit einem <template>,
-# das den <iframe src="…"> traegt. Kein Token, kein JS-Nachladen, keine Cookies.
-#
-# Listen (Archiv, IMDb, Kategorien, A-Z, Suche) teilen sich ein Karten-Markup
-# (<article class="movie-card">) und eine WordPress-Blaetterleiste
-# (class="pagination"): die letzte Seite steht als Link, die aktive als
-# <span class="page-numbers current">, der Weiter-Link als class="next".
-#
-# Startseite: die Reihen kommen aus dem Markup — Kino-Buehne, Neuerscheinungen,
-# "Zuletzt hinzugefuegt", die Themen-Reiter (Stand 07.09.2026 acht, je 5 Filme,
-# alle Panels stehen im HTML) und "Empfehlungen" (die Seite wuerfelt sie je
-# Abruf neu). Keine Reihe ausser "Zuletzt hinzugefuegt" hat eine eigene
-# Listenseite, deshalb liest showEntries den Block der Reihe aus der Startseite.
-# ------------------------------------------------------------------------------
+# kellerkino — reine Filmseite (WordPress, serverseitig gerendert): die Hosterlinks stehen fertig im HTML
+# der Detailseite (je Player-Reiter ein <template> mit <iframe>), Listen teilen Karten-Markup und Leiste. Die
+# Startseiten-Reihen ausser „Zuletzt hinzugefuegt" haben keine Listenseite: showEntries liest sie aus der Startseite.
 import re
 from urllib.parse import quote
 from resources.lib.config import cConfig
@@ -37,39 +22,37 @@ STATUS = cConfig().getSetting('plugin_' + SITE_IDENTIFIER + '_status')
 ACTIVE = cConfig().getSetting('plugin_' + SITE_IDENTIFIER)
 URL_MAIN = 'https://' + DOMAIN
 URL_ARCHIVE = URL_MAIN + '/archiv/'
-# IMDb-Seite mit ihrem Sortier-Reiter "Jahr ↓" statt der Wertungsfolge (so entschieden am 18.10.2026):
-# nach Wertung stehen immer dieselben Klassiker oben, nach Jahr die neuesten Filme. Die
-# Seite fuehrt dort den ganzen Bestand wie das Archiv (gemessen 18.10.2026), die Wertung
-# steht weiter auf jeder Karte und geht ins Info. Weiter-Links der Leiste tragen ?sort=year.
+# IMDb-Seite mit ihrem Sortier-Reiter "Jahr ↓" statt der Wertungsfolge: nach Wertung stehen immer dieselben
+# Klassiker oben, nach Jahr die neuesten Filme (ganzer Bestand wie das Archiv). Weiter-Links tragen ?sort=year.
 URL_IMDB = URL_MAIN + '/imdb-rating/?sort=year'
 URL_CATEGORIES = URL_MAIN + '/kategorien/'
 URL_LETTERS = URL_MAIN + '/filme-a-z/'
-# Suche ueber den WordPress-Permalink /search/<begriff>/ statt /?s=<begriff>: seit
-# 02.10.2026 legt Cloudflare auf ?s= im Root-Pfad eine Managed Challenge (403,
-# cf-mitigated: challenge, im Addon nicht loesbar); die Permalink-Route und die
-# seiteneigenen Blaetterlinks (/seite/N/?s=...) kommen durch, Treffer und Leiste sind
-# gleich. Der Begriff bleibt in _search per urlEncode voll kodiert (%2F, %26, %23).
+# Suche ueber den Permalink /search/<begriff>/ statt /?s=<begriff>: auf ?s= im Root-Pfad legt Cloudflare eine
+# Managed Challenge (403, im Addon nicht loesbar), Permalink und seiteneigene Blaetterlinks kommen durch.
+# Der Begriff bleibt in _search per urlEncode voll kodiert (%2F, %26, %23).
 URL_SEARCH = URL_MAIN + '/search/%s/'
 
 if cConfig().getSetting('global_search_' + SITE_IDENTIFIER) == 'false':
     SITE_GLOBAL_SEARCH = False
     logger.info('-> [SitePlugin]: globalSearch for %s is deactivated.' % SITE_NAME)
 
-# Filmkarte einer Liste. Das Bild traegt in den versteckten Themen-Panels der
-# Startseite data-dmt-theme-src statt src (Lazy-Loading), deshalb beide Formen.
+# Filmkarte einer Liste (Bild ueber _cardImage).
 _RE_CARD = re.compile(r'<article class="movie-card[^"]*">(.*?)</article>', re.S)
 _RE_CARD_LINK = re.compile(r'<h2><a href="([^"]+)">(.*?)</a></h2>', re.S)
-_RE_CARD_IMG = re.compile(r'<img[^>]+(?:src|data-dmt-theme-src)="([^"]+)"')
 _RE_CARD_YEAR = re.compile(r'<span>\s*(\d{4})\s*</span>')
 _RE_CARD_DURATION = re.compile(r'<span>\s*(\d+)\s*Min\s*</span>')
-_RE_CARD_RATING = re.compile(r'<span>\s*IMDb\s*(\d+(?:\.\d+)?)\s*</span>')
+_RE_CARD_RATING = re.compile(r'<span[^>]*>\s*IMDb\s*(\d+(?:\.\d+)?)\s*</span>')
+# Bildattribute: src, data-dmt-theme-src (Lazy-Loading der versteckten Themen-Panels) und srcset von <source>
+_RE_IMG_TAG = re.compile(r'<img\b[^>]*>')
+_RE_SOURCE_TAG = re.compile(r'<source\b[^>]*>')
+_RE_IMG_ATTR = re.compile(r'\s(?:src|srcset|data-dmt-theme-src)="([^"]+)"')
 # Blaetterleiste (Archiv, Kategorien, IMDb, Suche, A-Z — ueberall dieselbe Form)
 _RE_PAGINATION = re.compile(r'class="pagination[^"]*"[^>]*>(.*?)</(?:div|nav)>', re.S)
 _RE_PAGE_CURRENT = re.compile(r'class="page-numbers current">\s*(\d+)\s*<')
 _RE_PAGE_NUMBER = re.compile(r'class="page-numbers"[^>]*>\s*(\d+)\s*<')
 _RE_PAGE_NEXT = re.compile(r'class="next page-numbers"\s+href="([^"]+)"')
 # Startseite
-_RE_HOME_TOPCOVER = re.compile(r'<a class="top-cover" href="([^"]+)"[^>]*>\s*<img src="([^"]+)"[^>]*>\s*<span>([^<]*)</span>', re.S)
+_RE_HOME_TOPCOVER = re.compile(r'<a class="top-cover" href="([^"]+)"[^>]*>(.*?)</a>', re.S)
 _RE_HOME_CINEMA_LABEL = re.compile(r'class="dmt-home-cinema-title-default">\s*([^<]+?)\s*<')
 _RE_HOME_CINEMA_CARD = re.compile(r'<a class="dmt-home-cinema-(?:focus|secondary)" href="([^"]+)"[^>]*>(.*?)</a>', re.S)
 _RE_HOME_NEW_LABEL = re.compile(r'<div class="dmt-home-cinema-more-head">\s*<h2>\s*([^<]+?)\s*</h2>', re.S)
@@ -77,10 +60,9 @@ _RE_HOME_NEW_CARD = re.compile(r'<a class="dmt-home-cinema-more-card" href="([^"
 _RE_HOME_SECTION_LABEL = re.compile(r'<h2>\s*([^<]+?)\s*</h2>')
 _RE_HOME_THEME_TAB = re.compile(r'<button[^>]*data-dmt-home-theme-tab="([^"]+)"[^>]*data-dmt-home-theme-label="([^"]+)"', re.S)
 _RE_HOME_THEME_PANEL = re.compile(r'id="dmt-home-theme-panel-([^"]+)"')
-# Kategorien-Uebersicht und A-Z-Leiste
-_RE_CATEGORY_CARD = re.compile(r'<div class="category-card">(.*?)<span class="category-card-count">', re.S)
-_RE_CATEGORY_LINK = re.compile(r'<a class="category-card-name" href="([^"]+)"><strong>([^<]+)</strong></a>')
-_RE_CATEGORY_IMG = re.compile(r'<img src="([^"]+)"')
+# Kategorien-Uebersicht (die ganze Karte ist der Link, Name in <strong>) und A-Z-Leiste
+_RE_CATEGORY_CARD = re.compile(r'<a class="category-card(?:\s[^"]*)?" href="([^"]+)"[^>]*>(.*?)</a>', re.S)
+_RE_CATEGORY_NAME = re.compile(r'<strong>\s*([^<]+?)\s*</strong>')
 _RE_LETTER = re.compile(r'<a class="dmt-az-letter-link[^"]*"\s+href="[^"]*dmt_letter=([^"&]*)"[^>]*>\s*<span class="dmt-az-letter-main">\s*([^<]+?)\s*</span>', re.S)
 # Hoster-Panels der Detailseite
 _RE_HOSTER_LABEL = re.compile(r'data-nfo-player-label="([^"]*)"')
@@ -109,13 +91,9 @@ def load():
 
 
 def _requestUrl(sUrl):
-    # Kodiert unmittelbar vor dem Abruf, an EINER Stelle (bis zum 02.11.2026 machte
-    # der Parameterweg jede Kodierung rueckgaengig, unquote_plus). Anders als sonst ist '#' hier NICHT sicher:
-    # der A-Z-Abschnitt "#" heisst in der Adresse ?dmt_letter=# und muss als
-    # %23 raus, sonst streicht urllib alles ab '#' und die Seite liefert
-    # Buchstabe A. '+' ebenso nicht, damit ein Suchbegriff mit Pluszeichen
-    # nicht zum Leerzeichen wird. '%' bleibt, damit bereits kodierte Adressen
-    # nicht doppelt kodiert werden.
+    # Kodiert unmittelbar vor dem Abruf, an EINER Stelle. '#' ist hier NICHT sicher (der A-Z-Abschnitt ?dmt_letter=#
+    # muss als %23 raus, sonst liefert die Seite Buchstabe A), '+' ebenso nicht (sonst wird es zum Leerzeichen);
+    # '%' bleibt sicher, damit kodierte Adressen nicht doppelt kodiert werden.
     return quote(sUrl, safe=':/?&=%')
 
 
@@ -134,6 +112,17 @@ def _cardMeta(sChunk):
     return (mYear.group(1) if mYear else '', mDuration.group(1) if mDuration else '', mRating.group(1) if mRating else '')
 
 
+def _cardImage(sChunk):
+    """Erste echte Bildadresse eines Kartenstuecks, zuerst aus <img>, dann aus <source srcset>. Platzhalter wie das
+    1x1-GIF (data:) im img des sichtbaren Themen-Reiters zaehlen nicht."""
+    for sTag in _RE_IMG_TAG.findall(sChunk) + _RE_SOURCE_TAG.findall(sChunk):
+        for sValue in _RE_IMG_ATTR.findall(sTag):
+            sUrl = (sValue.split() or [''])[0].rstrip(',')
+            if sUrl and not sUrl.startswith('data:'):
+                return sUrl
+    return ''
+
+
 def _parseCards(sHtmlContent):
     """Filmkarten einer Liste als (url, name, thumb, year, duration, rating)."""
     aCards = []
@@ -144,8 +133,7 @@ def _parseCards(sHtmlContent):
         sName = cUtil.unescape(cUtil.removeHtmlTags(m.group(2))).strip()
         if not sName:
             continue
-        mImg = _RE_CARD_IMG.search(sCard)
-        aCards.append((m.group(1), sName, mImg.group(1) if mImg else '') + _cardMeta(sCard))
+        aCards.append((m.group(1), sName, _cardImage(sCard)) + _cardMeta(sCard))
     return aCards
 
 
@@ -160,19 +148,17 @@ def _homeBlocks(sHtmlContent):
 
 
 def _homeRows(sHtmlContent):
-    """Reihen der Startseite als [(key, label, [(url, name, thumb, year, duration, rating), …])].
-
-    Die Kino-Buehne fuehrt Backdrops (1280x720) statt Poster; die Poster der
-    Kino- und Neuerscheinungs-Filme stehen in der top-cover-Reihe desselben
-    Blocks (dieselben 25 Filme, Mobil-Layout). Adressen kommen deshalb aus der
-    Buehne, Poster und Titel per Adresse aus der top-cover-Reihe.
+    """Reihen der Startseite als [(key, label, [(url, name, thumb, year, duration, rating), …])]. Adressen aus
+    Kino-Buehne und Track; Poster und Titel per Adresse aus der top-cover-Reihe desselben Blocks, sonst aus der
+    Karte selbst (Poster der Nebenkarten, Standbild der grossen Karte, srcset).
     """
     aRows = []
     for sClass, sBlock in _homeBlocks(sHtmlContent):
         if 'top-strip' in sClass:
             dCover = {}
-            for sUrl, sThumb, sName in _RE_HOME_TOPCOVER.findall(sBlock):
-                dCover[sUrl] = (cUtil.unescape(sName).strip(), sThumb)
+            for sUrl, sInner in _RE_HOME_TOPCOVER.findall(sBlock):
+                mName = re.search(r'<span>([^<]*)</span>', sInner)
+                dCover[sUrl] = (cUtil.unescape(mName.group(1)).strip() if mName else '', _cardImage(sInner))
             for sKey, oLabel, oCard in (('cinema', _RE_HOME_CINEMA_LABEL, _RE_HOME_CINEMA_CARD),
                                         ('new', _RE_HOME_NEW_LABEL, _RE_HOME_NEW_CARD)):
                 mLabel = oLabel.search(sBlock)
@@ -187,8 +173,7 @@ def _homeRows(sHtmlContent):
                         mName = re.search(r'<strong>([^<]*)</strong>', sInner)
                         sName = cUtil.unescape(mName.group(1)).strip() if mName else ''
                     if not sThumb:
-                        mThumb = re.search(r'srcset="([^"]+)"', sInner)
-                        sThumb = mThumb.group(1) if mThumb else ''
+                        sThumb = _cardImage(sInner)
                     if sName:
                         aEntries.append((sUrl, sName, sThumb) + _cardMeta(sInner))
                 if mLabel and aEntries:
@@ -235,16 +220,16 @@ def showCategories():
     if not aCards:
         cGui().showInfo()
         return
-    for sCard in aCards:
-        m = _RE_CATEGORY_LINK.search(sCard)
+    for sUrl, sCard in aCards:
+        m = _RE_CATEGORY_NAME.search(sCard)
         if not m:
             continue
-        mImg = _RE_CATEGORY_IMG.search(sCard)
         params = ParameterHandler()
-        params.setParam('sUrl', m.group(1))
-        oGuiElement = cGuiElement(cUtil.unescape(m.group(2)).strip(), SITE_IDENTIFIER, 'showEntries')
-        if mImg:
-            oGuiElement.setThumbnail(mImg.group(1))
+        params.setParam('sUrl', sUrl)
+        oGuiElement = cGuiElement(cUtil.unescape(m.group(1)).strip(), SITE_IDENTIFIER, 'showEntries')
+        sThumb = _cardImage(sCard)
+        if sThumb:
+            oGuiElement.setThumbnail(sThumb)
         cGui().addFolder(oGuiElement, params)
     cGui().setEndOfDirectory()
 
@@ -263,18 +248,50 @@ def showLetters():
     cGui().setEndOfDirectory()
 
 
+# Zeichen, an denen die Suche der Seite scheitert: sie sucht den Begriff als Ganzes, und in ihrem Bestand stehen
+# & und Apostroph in anderer Form (z. B. „fast & furious" und „ocean's" ohne Treffer).
+_SEARCH_SPECIAL = ('&', "'", '\u2019')
+# Ersatzsuche: so viele Folgeseiten liest ein Klick hoechstens nach, wenn eine Seite keinen passenden Titel traegt
+_ERSATZ_PAGES = 5
+
+
+def _searchWord(sSearchText):
+    """Begriff fuer die Seite: der Suchbegriff oder, steht ein Zeichen aus _SEARCH_SPECIAL darin, sein laengstes
+    Stueck ohne so ein Zeichen (die Seite sucht als Ganzes, mehrere Woerter treffen genauer), sonst das laengste
+    Wortstueck — showEntries behaelt dann nur, was den ganzen Begriff im Titel traegt.
+    """
+    if not any(sChar in sSearchText for sChar in _SEARCH_SPECIAL):
+        return sSearchText
+    aRuns, aRun = [], []
+    for sWord in sSearchText.split():
+        if any(sChar in sWord for sChar in _SEARCH_SPECIAL):
+            if aRun:
+                aRuns.append(' '.join(aRun))
+            aRun = []
+        else:
+            aRun.append(sWord)
+    if aRun:
+        aRuns.append(' '.join(aRun))
+    aRuns = [sRun for sRun in aRuns if re.search(r'\w', sRun)]
+    if aRuns:
+        return max(aRuns, key=len)
+    aWords = re.findall(r'\w+', sSearchText)
+    return max(aWords, key=len) if aWords else sSearchText
+
+
 def showEntries(entryUrl=False, sGui=False, sSearchText=False):
     oGui = sGui if sGui else cGui()
     params = ParameterHandler()
     if not entryUrl:
         entryUrl = params.getValue('sUrl')
     sRow = params.getValue('sRow')
-    # Weiter-Seite der Suche (der Begriff kommt dann nur ueber den Parameter): ein
-    # Fehler dort wird nicht als Fenster gemeldet, es gilt wie beim Blaettern „Kein
-    # Eintrag gefunden". Anlass 21.10.2026: die Blaetterleiste der Suche verspricht
-    # eine Seite mehr, als es gibt, sobald die letzte Seite voll ist ("love", "star",
-    # "war" — 7 von 10 breiten Begriffen, im Browser dieselbe 404-Seite).
+    # Weiter-Seite der Suche (der Begriff kommt nur ueber den Parameter): ein Fehler dort kommt nicht als Fenster,
+    # es gilt wie beim Blaettern „Kein Eintrag gefunden" — die Leiste der Suche verspricht eine Seite mehr, als es
+    # gibt, sobald die letzte Seite voll ist.
     bFolgeseite = not sSearchText and bool(params.getValue('sSearchText'))
+    # Ersatzsuche (_searchWord): die Seite hat nur nach einem Wort des Begriffs gesucht
+    sWhole = sSearchText or params.getValue('sSearchText') or ''
+    bErsatz = bool(sWhole) and _searchWord(sWhole) != sWhole
     sHtmlContent = _request(entryUrl, ignoreErrors=(sGui is not False or bFolgeseite))
     if sRow:
         # Reihe der Startseite: nur der Block dieser Reihe, kein Blaettern.
@@ -286,9 +303,29 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
                 break
     else:
         aResult = _parseCards(sHtmlContent)
+        if bErsatz:
+            # Nur hier filtert das Addon selbst. Die normale Suche bleibt ohne Titelfilter: die Seite sucht auch in
+            # Originaltitel und Beschreibung, ein Filter wuerfe Richtiges weg.
+            aResult = [aCard for aCard in aResult if cParser.searchTitle(sWhole, aCard[1])]
+            # Traegt die Seite keinen passenden Titel, die Leiste aber eine Folgeseite: gleich weiterblaettern,
+            # hoechstens _ERSATZ_PAGES Abrufe je Klick, danach steht der Weiter-Eintrag da. Nur in der Einzelsuche.
+            iMore = 0
+            while not aResult and not sGui and iMore < _ERSATZ_PAGES:
+                sNext = _nextPageUrl(sHtmlContent)
+                if not sNext:
+                    break
+                iMore += 1
+                sHtmlContent = _request(sNext, ignoreErrors=True)
+                aResult = [aCard for aCard in _parseCards(sHtmlContent) if cParser.searchTitle(sWhole, aCard[1])]
     if not aResult:
         if not sGui:
-            oGui.showInfo()
+            # Ersatzsuche: diese Seite traegt keinen passenden Titel, die Seite hat aber weitere — dann steht
+            # nur der Weiter-Eintrag da
+            if bErsatz and _addNextPage(oGui, sHtmlContent, sWhole):
+                oGui.setView('movies')
+                oGui.setEndOfDirectory()
+            else:
+                oGui.showInfo()
         return
 
     total = len(aResult)
@@ -314,12 +351,16 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
         oGui.setEndOfDirectory()
 
 
+def _nextPageUrl(sHtmlContent):
+    """Adresse der Folgeseite aus der Blaetterleiste, '' auf der letzten Seite oder ohne Leiste."""
+    m = _RE_PAGINATION.search(sHtmlContent or '')
+    mNext = _RE_PAGE_NEXT.search(m.group(1)) if m else None
+    return cUtil.unescape(mNext.group(1)) if mNext else ''
+
+
 def _addNextPage(oGui, sHtmlContent, sSearchText=False):
-    # Beleg fuer die Folgeseite ist der Weiter-Link der Leiste selbst (auf der
-    # letzten Seite fehlt er). Die Seitenlage kommt aus derselben Leiste: die
-    # letzte Seite steht dort immer als Link, die aktive als <span>.
-    # In der Suche wandert der Begriff mit — showEntries erkennt daran die
-    # Folgeseite (kein Titelfilter, die Seite sucht selbst).
+    # Beleg fuer die Folgeseite ist der Weiter-Link der Leiste (auf der letzten Seite fehlt er), die Seitenlage
+    # kommt aus derselben Leiste. In der Suche wandert der Begriff mit — showEntries erkennt daran die Folgeseite.
     m = _RE_PAGINATION.search(sHtmlContent)
     if not m:
         return
@@ -337,6 +378,7 @@ def _addNextPage(oGui, sHtmlContent, sSearchText=False):
     if sSearchText:
         params.setParam('sSearchText', sSearchText)
     oGui.addNextPage(SITE_IDENTIFIER, 'showEntries', params, sPageInfo)
+    return True
 
 
 def showSearch():
@@ -353,11 +395,9 @@ def showSearch():
 
 
 def _search(oGui, sSearchText):
-    # quote statt quotePlus: das '+' fuer Leerzeichen wuerde in _requestUrl zu
-    # %2B, weil '+' dort bewusst nicht sicher ist — die Seite nimmt %20 genauso
-    # wie '+' (Seite 1 bei Zwei-Wort-Begriffen identisch, ihre eigenen
-    # Sortier-Links nutzen %20).
-    showEntries(URL_SEARCH % cParser.urlEncode(sSearchText), oGui, sSearchText)
+    # quote statt quotePlus: das '+' fuer Leerzeichen wuerde in _requestUrl zu %2B ('+' ist dort bewusst nicht
+    # sicher); die Seite nimmt %20 genauso (ihre eigenen Sortier-Links nutzen %20).
+    showEntries(URL_SEARCH % cParser.urlEncode(_searchWord(sSearchText)), oGui, sSearchText)
 
 
 def showHosters():
@@ -385,7 +425,7 @@ def showHosters():
             continue
         sLabel = cUtil.unescape(mLabel.group(1)).strip() if mLabel else sHosterName
         hosters.append({'link': sHosterUrl, 'name': sHosterName, 'displayedName': sLabel,
-                        'languageCode': '', 'quality': '720'})
+                        'languageCode': ''})
     if hosters:
         hosters.append('getHosterUrl')
     return hosters

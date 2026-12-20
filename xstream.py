@@ -12,7 +12,7 @@ import json
 import concurrent.futures
 from resources.lib.handler.parameterHandler import ParameterHandler
 from resources.lib.handler.requestHandler import cRequestHandler
-from resources.lib.handler.pluginHandler import cPluginHandler, STATUS_LABELS
+from resources.lib.handler.pluginHandler import cPluginHandler, STATUS_LABELS, loadSite, siteFunction
 from xbmc import executebuiltin
 from resources.lib.gui.guiElement import cGuiElement
 from resources.lib.gui.gui import cGui
@@ -22,14 +22,17 @@ from resources.lib.tools import cParser, infoDialog
 from resources.lib.cache import cCache
 from resources.lib.player import applyIsa, probeStream
 from xbmcvfs import translatePath
+from urllib.parse import parse_qsl
+
+# Was sich eine Seite fuer eine Eingabe merkt (Fenster 10000, „xstream.<site>.<Name>"): den Suchbegriff, das Jahr, im
+# TMDB-Browser die Schauspieler-Suche. Die Site-Files setzen und lesen die Werte selbst; verworfen werden sie in load()
+# und bei einem Klick im Menue der Seite (parseUrl). Ein neuer Merker bekommt hier seinen Namen.
+_INPUT_MARKS = ('lastSearchText', 'lastYear', 'personQuery')
 
 def _getResolver():
-    """ResolveURL erst laden, wenn es wirklich gebraucht wird (Lazy Import).
-
-    Der Import laedt alle Resolver-Plugins und kostet auf einer ARM-Box
-    spuerbar Zeit; er lief bisher bei JEDEM Addon-Aufruf, auch bei reinen
-    Listenansichten ohne Hoster. Gibt das Modul zurueck oder None, wenn
-    ResolveURL fehlt/defekt ist (dann die gewohnte Fehlermeldung).
+    """ResolveURL erst laden, wenn es wirklich gebraucht wird: der Import laedt alle Resolver-Plugins (auf einer
+    ARM-Box spuerbar) und lief sonst bei jedem Aufruf, auch bei Listen ohne Hoster. Gibt das Modul zurueck oder
+    None, wenn ResolveURL fehlt/defekt ist (dann die gewohnte Fehlermeldung).
     """
     try:
         import resolveurl
@@ -51,6 +54,27 @@ def viewInfo(params):
     WindowsBoxes(sCleanTitle, sCleanTitle, sMeta, sYear, sTmdbId)
 
 
+def _clickInOwnMenu(sSiteName):
+    """Kommt der Aufruf von einem Klick im Menue dieser Seite? Waehrend Kodi die angeklickte Liste holt, steht
+    im Fenster noch die Liste, in der geklickt wurde, samt ihrer Adresse. Baut Kodi dagegen eine Liste von sich
+    aus neu auf (Zurueck aus einem Titel, Neuladen der Liste), steht dort eine andere."""
+    sShown = xbmc.getInfoLabel('Container.FolderPath')
+    if not sShown.startswith(sys.argv[0]):      # eine Liste dieses Addons?
+        return False
+    shown = dict(parse_qsl(sShown.partition('?')[2]))
+    return shown.get('site') == sSiteName and shown.get('function', 'load') == 'load'
+
+
+def _forgetInputs(sSiteName):
+    """Ein Klick im Menue einer Seite ist immer eine NEUE Eingabe: der gemerkte Wert (nur fuer den Wiederaufbau der
+    Trefferliste) wird verworfen. load() allein reicht nicht: Kodi zeigt eine Liste, deren Aufbau laenger als eine
+    Sekunde brauchte, beim Zurueck ohne das Addon zu rufen — sonst stuende der alte Begriff (auch Jahr, Schauspieler).
+    """
+    win = xbmcgui.Window(10000)
+    for sMark in _INPUT_MARKS:
+        win.clearProperty('xstream.%s.%s' % (sSiteName, sMark))
+
+
 def parseUrl():
     if xbmc.getInfoLabel('Container.PluginName') == 'plugin.video.osmosis':
         sys.exit()
@@ -61,12 +85,7 @@ def parseUrl():
     # If no function is set, we set it to the default "load" function
     if params.exist('function'):
         sFunction = params.getValue('function')
-        if sFunction == 'spacer':
-            return True
-        elif sFunction == 'clearCache':
-            cRequestHandler('dummy').clearCache()
-            return
-        elif sFunction == 'viewInfo':
+        if sFunction == 'viewInfo':
             viewInfo(params)
             return
         elif sFunction == 'playTrailer':
@@ -115,22 +134,20 @@ def parseUrl():
             remotePlayUrl = params.getValue('remoteplayurl')
             sLink = resolver.resolve(remotePlayUrl)
             if sLink:
-                # Vorab-Abruf wie bei jeder Hoster-Wiedergabe (player.probeStream, seit dem
-                # 05.11.2026): ohne Antwort kein Start, nur die Einblendung.
+                # Vorab-Abruf wie bei jeder Hoster-Wiedergabe (player.probeStream): ohne
+                # Antwort kein Start, nur die Einblendung.
                 bAnswered, head = probeStream(sLink)
                 if not bAnswered:
                     cGui.showError('xStream', cConfig().getLocalizedString(30921), 7)
                     return
-                # Nicht per Textbefehl starten: eine Klammer oder ein Komma in
-                # der aufgeloesten Adresse wuerde `PlayMedia(...)` zerreissen
-                # und der Aufruf liefe ins Leere. Ueber die Player-Schnittstelle
-                # wird die Adresse als Wert uebergeben, nicht als Text.
+                # Nicht per Textbefehl starten: eine Klammer oder ein Komma in der Adresse
+                # zerrisse `PlayMedia(...)`; ueber die Player-Schnittstelle geht sie als Wert.
                 # HLS ueber InputStream Adaptive, wenn es aktiv ist (player.py).
                 oListItem = xbmcgui.ListItem(path=sLink)
                 sLink, _isa = applyIsa(oListItem, sLink, head)
                 xbmc.Player().play(sLink, oListItem)
             else:
-                logger.debug('Could not play remote url %s' % sLink)
+                logger.error('Could not play remote url %s' % sLink)
         except resolver.resolver.ResolverError as e:
             logger.error('ResolverError: %s' % e)
         return
@@ -147,7 +164,6 @@ def parseUrl():
         from resources.lib.gui.hoster import cHosterGui
         url = False
         playMode = params.getValue('playMode')
-        isHoster = params.getValue('isHoster')
         url = params.getValue('url')
         manual = params.exist('manual')
 
@@ -158,15 +174,11 @@ def parseUrl():
             cHosterGui().stream(playMode, sSiteName, sFunction, url)
         return
 
-    logger.debug("Call function '%s' from '%s'" % (sFunction, sSiteName))
-    # Den Zweig site=cHosterGui (showHosterGui: jede Methode der Hoster-GUI per Namen aus der Adresse, ohne
-    # Pruefung) gab es bis zum 02.11.2026 — keine Stelle im Addon baute je eine solche Adresse.
     # If global search is called
     if sSiteName == 'globalSearch':
         searchterm = False
         if params.exist('searchterm'):
             searchterm = params.getValue('searchterm')
-            logger.debug('found searchTermin')
         searchGlobal(searchterm)
     # Vavoo TV (eigenstaendiger Live-TV Bereich, Logik in resources/lib/vavoo/)
     elif sSiteName == 'vavootv':
@@ -174,24 +186,29 @@ def parseUrl():
         vavootv.dispatch(sFunction, params)
     # TMDB Browser (eigenstaendiger Discovery-Bereich, keine Site — Logik in resources/lib/tmdb/browser.py)
     elif sSiteName == 'tmdb_browser':
+        from resources.lib.tmdb.api import keyMissing
+        if keyMissing():
+            cGui().setEndOfDirectory(False)
+            return
         from resources.lib.tmdb import browser
-        getattr(browser, sFunction)()
+        function = siteFunction(browser, sFunction)
+        if function is None:
+            return
+        if sFunction != 'load' and _clickInOwnMenu(sSiteName):
+            _forgetInputs(sSiteName)
+        function()
     elif sSiteName == 'xStream':
-        # Nur den Settings-Dialog oeffnen, KEIN endOfDirectory:
-        # Kodi bleibt dadurch in der aktuellen Liste (gleiches Muster wie
-        # domainCheck/manualResolverUpdate/pluginInfo). Das fruehere
-        # setEndOfDirectory + Action(ParentDir) erzeugte ein leeres Verzeichnis,
-        # wenn ParentDir nicht griff (z.B. Android).
+        # Nur den Settings-Dialog oeffnen, KEIN endOfDirectory: Kodi bleibt in der aktuellen Liste
+        # (wie domainCheck/manualResolverUpdate/pluginInfo); setEndOfDirectory + Action(ParentDir)
+        # erzeugte ein leeres Verzeichnis, wenn ParentDir nicht griff (z.B. Android).
         cGui().openSettings()
     # ResolveURL Einstellungen (Einstellungen-Ordner)
     elif sSiteName == 'resolver':
         resolver = _getResolver()
         if resolver:
             resolver.display_settings()
-    # Manuelles ResolveURL Update (Einstellungen-Ordner)
-    # Fallback-Pfad: greift nur wenn URL ohne function= konstruiert wird (cGuiElement ohne setFunction).
-    # Aktuelle Buttons setzen beides, daher wird dieser Pfad praktisch nicht erreicht -
-    # bleibt aber als defensive Absicherung fuer die Dispatcher-Konsistenz.
+    # Manuelles ResolveURL Update (Einstellungen-Ordner). Rueckfall fuer eine Adresse ohne function=: die Buttons
+    # setzen beides, der Pfad bleibt als Absicherung fuer die Dispatcher-Konsistenz.
     elif sSiteName == 'manualResolverUpdate':
         xbmc.executebuiltin('ActivateWindow(busydialognocancel)')
         try:
@@ -202,10 +219,8 @@ def parseUrl():
     # Plugin Infos    
     elif sSiteName == 'pluginInfo':
         cPluginHandler().pluginInfo()
-    # Manueller Domain Check
-    # Fallback-Pfad: greift nur wenn URL ohne function= konstruiert wird (cGuiElement ohne setFunction).
-    # Aktuelle Buttons setzen beides, daher wird dieser Pfad praktisch nicht erreicht -
-    # bleibt aber als defensive Absicherung fuer die Dispatcher-Konsistenz.
+    # Manueller Domain Check. Rueckfall fuer eine Adresse ohne function=: die Buttons setzen beides, der Pfad
+    # bleibt als Absicherung fuer die Dispatcher-Konsistenz.
     elif sSiteName == 'domainCheck':
         xbmc.executebuiltin('ActivateWindow(busydialognocancel)')
         try:
@@ -219,68 +234,35 @@ def parseUrl():
             oGui.addFolder(folder)
         oGui.setEndOfDirectory()
     else:
-        # Else load any other site as plugin and run the function
-        plugin = __import__(sSiteName, globals(), locals())
-        function = getattr(plugin, sFunction, None)
-        # Site und Funktion stammen aus der aufgerufenen Adresse. Ohne Pruefung
-        # waere ueber getattr JEDER Name im Modul erreichbar — auch interne
-        # Helfer wie _search oder _buildHosters und alles Importierte
-        # (cRequestHandler, logger, cParser). Statt einer Liste mit ueber
-        # fuenfzig Namen, die bei jedem neuen Site-File nachgepflegt werden
-        # muesste, pruefen wir drei Eigenschaften: oeffentlich, aufrufbar,
-        # und im Site-File SELBST definiert (nicht importiert).
-        # `types.FunctionType` statt nur `callable`: eine Klasse im Modul waere
-        # ebenfalls aufrufbar und kaeme sonst durch.
-        if (function is None or sFunction.startswith('_')
-                or not isinstance(function, types.FunctionType)
-                or getattr(function, '__module__', None) != plugin.__name__):
-            logger.error('Unerlaubte Funktion "%s" fuer Site "%s"' % (sFunction, sSiteName))
+        # Else load any other site as plugin and run the function. Site und Funktion stammen aus der Adresse:
+        # geladen wird nur eine Datei aus sites/, gerufen nur eine oeffentliche Funktion (pluginHandler.loadSite
+        # und siteFunction — dieselbe Pruefung wie im Wiedergabe-Weg und im TMDB-Browser).
+        plugin = loadSite(sSiteName)
+        function = siteFunction(plugin, sFunction)
+        if function is None:
             return
+        if sFunction != 'load' and _clickInOwnMenu(sSiteName):
+            _forgetInputs(sSiteName)
         function()
-        # NOTABSCHLUSS: hat die Funktion eine "kein Inhalt"-Meldung ausgegeben
-        # und danach nur mit return aufgehoert, fehlt Kodi das Verzeichnis-Ende.
-        # Es meldet dann "GetDirectory failed" und wirft den Nutzer aus dem
-        # Addon zurueck — statt eine leere Liste mit der Meldung zu zeigen. Das
-        # betraf ueber hundert Stellen in allen Site-Files; der Abschluss hier
-        # deckt sie auf einmal ab, auch kuenftige.
-        # ABSICHTLICH an die Meldung gekoppelt und nicht pauschal: ein STILL
-        # abgebrochener Aufruf (Tastatur mit Zurueck verlassen) gibt keine
-        # Meldung aus und soll weiterhin zurueckspringen (so entschieden
-        # am 10.08.2026), nicht in einer leeren Liste enden.
+        # NOTABSCHLUSS: hat die Funktion eine "kein Inhalt"-Meldung ausgegeben und nur mit return aufgehoert, fehlt
+        # Kodi das Verzeichnis-Ende ("GetDirectory failed", der Nutzer flog aus dem Addon) — deckt alle Site-Files ab.
+        # ABSICHTLICH an die Meldung gekoppelt: ein STILL abgebrochener Aufruf (Tastatur mit Zurueck) springt zurueck.
         if cGui._infoShown and not cGui._endSet:
             cGui().setEndOfDirectory()
 
 
 def _statusMarker(sText):
-    """Statustext fuers Hauptmenue: [Text] in der Schriftfarbe des Skins.
-
-    Bewusst OHNE Faerbung: jeder feste Farbwert hat einen Skin, dessen
-    Hintergrund ihn schluckt (Blau und Rot auf dem Estuary-Blau, Gelb auf hellen
-    Skins) — und geschluckt wird dann das Wort selbst, also die Information. In
-    der Textfarbe des Skins bleibt es ueberall lesbar; die eckigen Klammern heben
-    es von den nackten Seitennamen ab, in derselben Form wie die
-    Qualitaetskennung [HD] in den Titellisten. Kodi laesst Klammerpaare, die kein
-    Markup-Tag sind, woertlich stehen. Gilt fuer alle Zustaende gleich, damit
-    keine Rangfolge entsteht, die es nicht gibt.
+    """Statustext fuers Hauptmenue: [Text] in der Schriftfarbe des Skins — bewusst OHNE Faerbung, jeder feste
+    Farbwert hat einen Skin, dessen Hintergrund ihn schluckt. Die eckigen Klammern heben ihn ab wie [HD] in den
+    Titellisten (Kodi laesst Klammerpaare ohne Markup stehen); fuer alle Zustaende gleich, keine Rangfolge.
     """
     return ' [%s]' % sText
 
 
 def _siteStatusSuffix(sPluginId):
-    """Status hinter dem Site-Namen im Hauptmenue — NUR bei Problemen.
-
-    Der Statuscode steht schon in den Settings: cPluginHandler.checkDomain()
-    schreibt ihn beim Kodi-Start (service.py, silent) und bei jedem manuellen
-    Domain-Check. Hier wird nur gelesen, die Anzeige kostet also keinen Request.
-
-    Bewusst wird NUR markiert, was nicht in Ordnung ist. Eine erreichbare Seite
-    bekommt gar kein Suffix — das haelt die Liste ruhig. Ohne Status (Check
-    abgeschaltet oder Service noch nicht durch) wird ebenfalls nichts angezeigt,
-    weil "unbekannt" keine Warnung rechtfertigt.
-
-    Die Zuordnung Wert -> Text steht in STATUS_LABELS (pluginHandler), damit
-    Hauptmenue und Support-Info dieselbe Tabelle benutzen. Alles, was dort nicht
-    steht, ist ein echter HTTP-Code: unter 400 in Ordnung, darueber ein Problem.
+    """Status hinter dem Site-Namen im Hauptmenue, NUR bei Problemen: der Code steht schon in den Settings
+    (checkDomain beim Start und bei jedem Domain-Check), hier wird nur gelesen. Erreichbar oder ohne Status: kein
+    Suffix. Texte aus STATUS_LABELS (pluginHandler, auch Support-Info), sonst HTTP-Code: ab 400 ein Problem.
     """
     sStatus = cConfig().getSetting('plugin_' + sPluginId + '_status', '')
     if not sStatus:
@@ -305,8 +287,9 @@ def showMainMenu(sFunction):
     ART = os.path.join(cConfig().getAddonInfo('path'), 'resources', 'art')
     addon_id = cConfig().getAddonInfo('id')
     start_time = time.time()
-    # timeout for the startup status check  to make sure all is done
-    while (startupStatus := cConfig().getSetting(addon_id + '_main', 'X')) != 'finished' and time.time() - start_time <= 16:
+    # Warten, bis der Dienst Domain-Check und Cache-Aufraeumen erledigt hat; das Resolver-Update laeuft im
+    # Hintergrund weiter und haelt das Menue nicht auf.
+    while (startupStatus := cCache().get(addon_id + '_main', -1)) != 'finished' and time.time() - start_time <= 16:
         time.sleep(0.2)
     
     # Clear cached search texts so next search opens fresh keyboard
@@ -318,31 +301,32 @@ def showMainMenu(sFunction):
 
     oGui = cGui()
 
-    # Vavoo TV ganz oben (ueber der globalen Suche), fest — den Schalter „Vavoo TV aktivieren" gibt es seit dem
-    # 01.11.2026 nicht mehr (so entschieden); der Eintrag ruft beim Aufbau des Menues nichts ab
+    # Vavoo TV ganz oben (ueber der globalen Suche), fest; der Eintrag ruft beim Aufbau des Menues nichts ab
     oGui.addFolder(vavooTvGuiElement())
 
     # Globale Suche fest an erster Stelle (nach Vavoo, kein Toggle mehr)
     oGui.addFolder(globalSearchGuiElement())
 
-    # TMDB Browser fest direkt darunter (kein Toggle mehr)
-    oGui.addFolder(tmdbBrowserGuiElement())
+    # TMDB Browser direkt darunter, nur mit TMDB-Schluessel (eigener oder Standard) — wie BurningSeries ohne 2Captcha-
+    # Schluessel (tools.keySwitch); einen eigenen Schalter hat der Browser nicht
+    from resources.lib.tmdb.api import hasKey
+    if hasKey():
+        oGui.addFolder(tmdbBrowserGuiElement())
 
     oPluginHandler = cPluginHandler()
     aPlugins = oPluginHandler.getAvailablePlugins()
     if not aPlugins:
-        logger.debug('No activated Plugins found')
-        oGui.openSettings()
-        oGui.updateDirectory()
-    else:
-        for aPlugin in sorted(aPlugins, key=lambda k: k['id']):
-            oGuiElement = cGuiElement()
-            oGuiElement.setTitle(aPlugin['name'] + _siteStatusSuffix(aPlugin['id']))
-            oGuiElement.setSiteName(aPlugin['id'])
-            oGuiElement.setFunction(sFunction)
-            if 'icon' in aPlugin and aPlugin['icon']:
-                oGuiElement.setThumbnail(aPlugin['icon'])
-            oGui.addFolder(oGuiElement)
+        # Ohne aktive Seite bleibt das Menue bei Vavoo TV, Suche, TMDB Browser und den Einstellungen — kein
+        # Einstellungsfenster von selbst (es oeffnete nach dem Neuladen des Menues wieder und wieder).
+        logger.info('No activated Plugins found')
+    for aPlugin in sorted(aPlugins, key=lambda k: k['id']):
+        oGuiElement = cGuiElement()
+        oGuiElement.setTitle(aPlugin['name'] + _siteStatusSuffix(aPlugin['id']))
+        oGuiElement.setSiteName(aPlugin['id'])
+        oGuiElement.setFunction(sFunction)
+        if 'icon' in aPlugin and aPlugin['icon']:
+            oGuiElement.setThumbnail(aPlugin['icon'])
+        oGui.addFolder(oGuiElement)
 
     # Einstellungen als Ordner mit Untereinstellungen (fester Bestandteil — kein Toggle mehr)
     oGuiElement = cGuiElement()
@@ -469,17 +453,9 @@ def _deserializeSearchResults(data):
 
 
 def _completedOrAborted(futures, dialog):
-    """Fertige Aufgaben liefern und dabei regelmaessig auf Abbruch pruefen.
-
-    `as_completed` gibt erst etwas zurueck, wenn eine Seite geantwortet hat —
-    eine Abbruchpruefung INNERHALB dieser Schleife kommt also gar nicht dran,
-    solange alle Seiten noch laden. Bei einer traegen Seite wartet der Nutzer
-    dann bis zu deren Zeitlimit, obwohl er laengst abgebrochen hat.
-
-    Deshalb hier `wait()` mit kurzem Zeitfenster: alle 0,3 Sekunden wird
-    geprueft, ob abgebrochen wurde, unabhaengig davon ob schon etwas fertig ist.
-    Der Generator endet dann sofort; der Aufrufer erkennt den Abbruch an
-    `dialog.iscanceled()`.
+    """Fertige Aufgaben liefern und dabei regelmaessig auf Abbruch pruefen: `as_completed` liefert erst, wenn eine
+    Seite geantwortet hat (eine Pruefung darin kaeme nicht dran) — `wait()` mit 0,3 s Fenster prueft unabhaengig
+    davon. Der Generator endet dann sofort; der Aufrufer erkennt den Abbruch an `dialog.iscanceled()`.
     """
     aPending = set(futures)
     while aPending:
@@ -491,53 +467,18 @@ def _completedOrAborted(futures, dialog):
             yield oFuture
 
 
-def _preloadMeta(aResults):
-    """Metadaten aller Treffer vorab parallel holen (globale Suche, Weitere Quellen).
-
-    Der parallele Vorlauf selbst steht seit dem 25.10.2026 EINMAL in cGui.preloadMeta —
-    dieselbe Mechanik nutzt setEndOfDirectory fuer jede Liste. Hier bleibt nur der Aufruf
-    auf die gesammelten Treffer; die Anzeigeschleife danach holt nichts doppelt, weil
-    getMeta _isMetaSet setzt.
-    """
-    cGui.preloadMeta([(r['guiElement'], '') for r in aResults])
-
-
 def _canGoBack(params):
-    """Darf Kodi nach dem Abbruch eine Ebene zurueckspringen?
-
-    `setEndOfDirectory(False)` meldet einen gescheiterten Aufruf — Kodi geht
-    dann von selbst zurueck, statt ein leeres Verzeichnis anzuzeigen. Das ist
-    das angenehmere Verhalten, setzt aber voraus, dass es ueberhaupt eine Ebene
-    darueber GIBT.
-
-    Kommt der Aufruf aus einem VERZEICHNIS (Hauptmenue, TMDB-Browser-Liste),
-    ist das der Fall. Kommt er aus dem KONTEXTMENUE („Weitere Quellen"), nicht —
-    Kodi wirft den Nutzer dann komplett aus dem Addon. Genau das ist am 10.08
-    passiert, als hier pauschal False stand.
-
-    Unterschieden wird am `site`-Parameter: Verzeichniseintraege bekommen ihn
-    ueber `__createItemUrl` mitgegeben, das Kontextmenue baut seine URL von Hand
-    und ohne. `searchAlter` ist die einzige Funktion mit beiden Aufrufwegen.
+    """Darf Kodi nach dem Abbruch eine Ebene zurueckspringen? `setEndOfDirectory(False)` geht zurueck statt ein
+    leeres Verzeichnis zu zeigen — aus dem KONTEXTMENUE ("Weitere Quellen") flog der Nutzer damit aus dem Addon.
+    Unterschieden am `site`-Parameter: Verzeichniseintraege tragen ihn (__createItemUrl), das Kontextmenue nicht.
     """
     return bool(params.getValue('site'))
 
 
 def _abortSearch(executor, futures, oGui, bCanGoBack=False):
-    """Suche abbrechen, ohne auf die laufenden Threads zu warten.
-
-    Ein `return` aus dem `with`-Block heraus ruft `shutdown(wait=True)` auf —
-    Python wartet dann auf ALLE zehn Suchthreads, obwohl der Nutzer schon
-    abgebrochen hat. Bei langsamen Seiten haengt das Skript dadurch weiter,
-    und Kodi bricht es womoeglich mitten im Aufraeumen ab.
-
-    Deshalb hier: noch nicht gestartete Aufgaben verwerfen, dann ohne Warten
-    beenden. Bereits laufende Threads laufen zu Ende — abbrechen kann Python
-    sie nicht —, aber das Skript kehrt sofort zurueck.
-
-    Den Dialog schliesst der aufrufende finally-Zweig, nicht diese Funktion.
-
-    Ob Kodi danach zurueckspringt oder ein leeres Verzeichnis zeigt, entscheidet
-    `bCanGoBack` — siehe `_canGoBack` oben.
+    """Suche abbrechen, ohne auf die laufenden Threads zu warten: ein `return` aus dem `with`-Block ruft
+    `shutdown(wait=True)` und wartete auf ALLE Suchthreads. Hier: ungestartete Aufgaben verwerfen, ohne Warten
+    beenden (laufende Threads laufen zu Ende); den Dialog schliesst der Aufrufer, `bCanGoBack` siehe `_canGoBack`.
     """
     for oFuture in futures:
         oFuture.cancel()
@@ -549,17 +490,14 @@ def _abortSearch(executor, futures, oGui, bCanGoBack=False):
 
 
 def searchGlobal(sSearchText=False):
-    """Globale Suche — setzt das Sammel-Flag in jedem Fall zurueck.
-
-    Das Flag unterdrueckt waehrend der Suche die "Keine Eintraege"-Meldung
-    der einzelnen Seiten. Frueher wurde es nur auf den regulaeren Wegen
-    zurueckgesetzt: brach die Suche mit einer Ausnahme ab, blieb es gesetzt
-    und die Meldung fehlte anschliessend auch bei normalen Aufrufen.
+    """Globale Suche — setzt das Sammel-Flag in jedem Fall zurueck: es unterdrueckt waehrend der Suche die "Keine
+    Eintraege"-Meldung der Seiten, und nach einer Ausnahme bliebe es sonst gesetzt (Meldung fehlte auch danach).
     """
     try:
         return _searchGlobal(sSearchText)
     finally:
         cGui._globalSearch = False
+        ParameterHandler._ignoreCall = False
 
 
 def _searchGlobal(sSearchText=False):
@@ -580,10 +518,14 @@ def _searchGlobal(sSearchText=False):
                 try:
                     results = _deserializeSearchResults(cachedResults)
                     total = len(results)
-                    _preloadMeta(results)
+                    # Aus dem Zwischenspeicher wird nichts gesammelt: Sammel-Schutz gleich aus und ohne Treffer melden
+                    # wie nach einer frischen Suche (wie bei Weitere Quellen) — sonst stand eine leere Trefferliste,
+                    # die Kodi neu laedt, ohne Hinweis da
+                    cGui._globalSearch = False
+                    if not total:
+                        oGui.showInfo()
                     for result in sorted(results, key=lambda k: k['guiElement'].getSiteName()):
                         oGui.addFolder(result['guiElement'], result['params'], bIsFolder=result['isFolder'], iTotal=total)
-                    cGui._globalSearch = False
                     oGui.setView()
                     oGui.setEndOfDirectory()
                     return True
@@ -615,12 +557,15 @@ def _searchGlobal(sSearchText=False):
     searchablePlugins = [pluginEntry for pluginEntry in aPlugins if pluginEntry['globalsearch'] not in ['false', '']]
 
     def worker(pluginEntry):
-        logger.debug('Searching for %s at %s' % (sSearchText, pluginEntry['id']))
+        logger.info('Searching for %s at %s' % (sSearchText, pluginEntry['id']))
         _pluginSearch(pluginEntry, sSearchText, oGui)
         return pluginEntry['name']
 
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=10)
     try:
+        # Solange gesammelt wird, bauen die Seiten ihre Treffer ohne die Parameter dieses Aufrufs (Begruendung am
+        # Schalter in ParameterHandler)
+        ParameterHandler._ignoreCall = True
         future_to_plugin = {executor.submit(worker, pluginEntry): pluginEntry for pluginEntry in searchablePlugins}
 
         for count, future in enumerate(_completedOrAborted(future_to_plugin, dialog)):
@@ -639,6 +584,7 @@ def _searchGlobal(sSearchText=False):
             return
         executor.shutdown(wait=True)
     finally:
+        ParameterHandler._ignoreCall = False
         # Der Dialog muss auch dann weg, wenn oben etwas schiefgeht — sonst
         # bleibt der Fortschrittsbalken stehen, bis Kodi ihn selbst aufraeumt.
         dialog.close()
@@ -653,13 +599,10 @@ def _searchGlobal(sSearchText=False):
     oGui._collectMode = False
     total = len(oGui.searchResults)
     if not total:
-        # Waehrend des Sammelns sind die Meldungen der einzelnen Seiten bewusst
-        # unterdrueckt (siehe cGui.showInfo). Liefert am Ende keine Seite etwas,
-        # stand hier ein leeres Verzeichnis ohne jeden Hinweis (01.09.2026).
-        # Der Schutz wird deshalb vor der Meldung zurueckgenommen.
+        # Waehrend des Sammelns sind die Meldungen der einzelnen Seiten unterdrueckt (cGui.showInfo): liefert
+        # keine Seite etwas, wird der Schutz vor der Meldung zurueckgenommen — sonst ein leeres Verzeichnis.
         cGui._globalSearch = False
         oGui.showInfo()
-    _preloadMeta(oGui.searchResults)
     dialog = xbmcgui.DialogProgress()
     dialog.create(cConfig().getLocalizedString(30126), cConfig().getLocalizedString(30127))
 
@@ -678,44 +621,30 @@ def _searchGlobal(sSearchText=False):
     return True
 
 def _normalizeSearchTitle(sTitle):
-    """Titel fuer den Vergleich in searchAlter angleichen.
-
-    Delegiert an cParser.normalizeTitle (tools.py) — dort stehen die Regeln; dieselbe
-    Angleichung gilt seit dem 02.09.2026 auch fuer die Titelfilter der Site-Suchen.
-    Anlass: der Filter hier verglich zeichengenau — "iZombie" aus dem TMDb-Browser
-    fand serienstreams "IZombie" nicht, "Dr. House" nicht "Dr House", "Spider-Man"
-    nicht "Spider Man". Gemessen am 01.09.2026 ueber 13 Titel: 595 Treffer mit dem
-    alten Vergleich, 736 mit dem normalisierten — ohne Verlust, die alte Menge bleibt
-    enthalten. Das Ergebnis dient NUR dem Vergleich, angezeigt wird der Originaltitel.
+    """Titel fuer den Vergleich in searchAlter angleichen — delegiert an cParser.normalizeTitle (tools.py), dieselbe
+    Angleichung wie bei den Titelfiltern der Site-Suchen ("iZombie" = "IZombie", "Dr. House" = "Dr House"). Nur
+    fuer den Vergleich, angezeigt wird der Originaltitel.
     """
     return cParser.normalizeTitle(sTitle)
 
 
 def _searchAlterGuarded(params):
-    """searchAlter mit Sicherheitsnetz fuer den Sammel-Schutz.
-
-    cGui._globalSearch ist ein KLASSENattribut und lebt laenger als der Aufruf.
-    Bricht die Suche mit einer Ausnahme ab, bliebe es gesetzt und die Meldung
-    „Es wurde kein Eintrag gefunden" fehlte anschliessend auch bei normalen
-    Aufrufen. Gleiches Muster wie bei der globalen Suche.
+    """searchAlter mit Sicherheitsnetz fuer den Sammel-Schutz: cGui._globalSearch ist ein KLASSENattribut, nach
+    einer Ausnahme bliebe es gesetzt und die Leer-Meldung fehlte danach auch sonst. Wie bei der globalen Suche.
     """
     try:
         return searchAlter(params)
     finally:
         cGui._globalSearch = False
+        ParameterHandler._ignoreCall = False
 
 
 def searchAlter(params):
-    """Weitere Quellen: denselben Titel auf allen aktivierten Seiten suchen.
-
-    Der Sammel-Schutz (cGui._globalSearch) wird wie bei der globalen Suche
-    gesetzt: waehrend gesammelt wird, meldet keine einzelne Seite ihren
-    Nulltreffer. Sonst stand die Meldung "Es wurde kein Eintrag gefunden" ueber
-    einer Liste mit Treffern — belegt am 01.09.2026 mit 14 Treffern aus fuenf
-    Seiten. Zurueckgesetzt wird im finally des Aufrufers _searchAlterGuarded.
+    """Weitere Quellen: denselben Titel auf allen aktivierten Seiten suchen. Der Sammel-Schutz (cGui._globalSearch)
+    wird wie bei der globalen Suche gesetzt (keine Nulltreffer-Meldung einzelner Seiten ueber einer Trefferliste);
+    zurueckgesetzt im finally von _searchAlterGuarded.
     """
     searchTitle = params.getValue('searchTitle')
-    searchImdbId = params.getValue('searchImdbID')
     cGui._globalSearch = True
 
     # Klammer-Jahr vom Titel abschneiden (Jahr wird nicht mehr gefiltert)
@@ -724,20 +653,13 @@ def searchAlter(params):
         if isMatch:
             searchTitle = aYear[0][0]
 
-    # Zusaetze aus dem Listen-Label abschneiden, sonst suchen die Seiten damit:
-    # Staffelkennung in beiden Formen der Seiten ("Name - Staffel 3" bei hdfilme,
-    # kkiste, kinoger, megakino; "Name - 2 Staffel" bei megakino), die Folgenkennung
-    # "(S05E01) [DE]" der Neuste-Episoden-Liste von serienstream (Ger-Dub/Sub und die S01E02-Form
-    # erledigen die Helfer darunter). Mindestens ein Zeichen bleibt stehen, ein nacktes "Staffel 1" wird
-    # nicht leer; \b verhindert, dass "Staffeln" trifft. Vorher standen hier die Tokens
-    # ' - Staffel' und ' Staffel': bei "The Gentlemen - 2 Staffel" blieb "The Gentlemen - 2"
-    # und Weitere Quellen fand 3 statt 27 Treffer, bei "Fauda (S05E01) [DE]" 0 statt 4
-    # (gemessen 08.09.2026 ueber 9.569 Kontexttitel aller Seiten und Ebenen).
+    # Zusaetze aus dem Listen-Label abschneiden, sonst suchen die Seiten damit: Staffelkennung in beiden Formen
+    # ("Name - Staffel 3", "Name - 2 Staffel") und die Folgenkennung "(S05E01) [DE]" der Neuste-Episoden-Liste.
+    # Mindestens ein Zeichen bleibt ("Staffel 1" wird nicht leer); \b verhindert, dass "Staffeln" trifft.
     searchTitle = re.sub(r'^(.+?)\s*-?\s*(?:\d+\s*Staffel\b|Staffel\s*\d+|\(S\d+E\d+\)).*$', r'\1', searchTitle).strip()
-    # Englische Staffelformen samt S01E02, danach die Zusaetze der Seite (Alternativname hinter „ | ",
-    # Sternchen-Anmerkung, Sprach-, Kuerzel-, Typ- und Fassungs-Klammer) — in DIESER Reihenfolge, sonst
-    # bleibt bei „… Gaiden (TV) 2nd Season Ger Sub" das „(TV)" stehen, das erst der Staffelschnitt ans Ende
-    # bringt. Beides steht EINMAL in cParser, die TMDB-Namenssuche (Trailer, TMDB-Info) nutzt dieselben Helfer.
+    # Englische Staffelformen samt S01E02, danach die Zusaetze der Seite — in DIESER Reihenfolge, sonst bliebe bei
+    # „… Gaiden (TV) 2nd Season Ger Sub" das „(TV)" stehen, das erst der Staffelschnitt ans Ende bringt. Beides
+    # steht EINMAL in cParser, die TMDB-Namenssuche nutzt dieselben Helfer.
     searchTitle = cParser.stripSeasonForms(searchTitle)
     searchTitle = cParser.stripTitleNotes(searchTitle)
     oGui = cGui()
@@ -752,7 +674,11 @@ def searchAlter(params):
             try:
                 results = _deserializeSearchResults(cachedResults)
                 total = len(results)
-                _preloadMeta(results)
+                # Aus dem Zwischenspeicher wird nichts gesammelt: Sammel-Schutz gleich aus und ohne Treffer melden
+                # wie nach einer frischen Suche — sonst stand beim Wiederaufruf eine leere Liste ohne Hinweis da
+                cGui._globalSearch = False
+                if not total:
+                    oGui.showInfo()
                 for result in sorted(results, key=lambda k: k['guiElement'].getSiteName()):
                     oGui.addFolder(result['guiElement'], result['params'], bIsFolder=result['isFolder'], iTotal=total)
                 oGui.setView()
@@ -779,12 +705,15 @@ def searchAlter(params):
     ]
 
     def worker(pluginEntry):
-        logger.debug('Searching for ' + searchTitle + pluginEntry['id'])
+        logger.info('Searching for %s at %s' % (searchTitle, pluginEntry['id']))
         _pluginSearch(pluginEntry, searchTitle, oGui)
         return pluginEntry['name']
 
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=10)
     try:
+        # Solange gesammelt wird, bauen die Seiten ihre Treffer ohne die Parameter dieses Aufrufs (Begruendung am
+        # Schalter in ParameterHandler)
+        ParameterHandler._ignoreCall = True
         future_to_plugin = {executor.submit(worker, plugin): plugin for plugin in searchablePlugins}
 
         for count, future in enumerate(_completedOrAborted(future_to_plugin, dialog)):
@@ -803,6 +732,7 @@ def searchAlter(params):
             return
         executor.shutdown(wait=True)
     finally:
+        ParameterHandler._ignoreCall = False
         dialog.close()
 
     # Ergebnisse filtern — angeglichen auf beiden Seiten, siehe _normalizeSearchTitle.
@@ -812,10 +742,10 @@ def searchAlter(params):
     filteredResults = []
     for result in oGui.searchResults:
         guiElement = result['guiElement']
-        logger.debug('Site: %s Titel: %s' % (guiElement.getSiteName(), guiElement.getTitle()))
+        # eine Zeile je Rohtreffer: so steht im Log, was jede Seite geliefert hat, auch das, was der Filter darunter
+        # streicht (bei einem breiten Titel ueber hundert Zeilen)
+        logger.info('Site: %s Titel: %s' % (guiElement.getSiteName(), guiElement.getTitle()))
         if sNormSearch not in _normalizeSearchTitle(guiElement.getTitle()):
-            continue
-        if searchImdbId and guiElement.getItemProperties().get('imdbID') != searchImdbId:
             continue
         filteredResults.append(result)
 
@@ -833,7 +763,6 @@ def searchAlter(params):
     total = len(filteredResults)
     if not total:
         oGui.showInfo()
-    _preloadMeta(filteredResults)
     for result in sorted(filteredResults, key=lambda k: k['guiElement'].getSiteName()):
         oGui.addFolder(result['guiElement'], result['params'], bIsFolder=result['isFolder'], iTotal=total)
 
@@ -848,7 +777,9 @@ def _pluginSearch(pluginEntry, sSearchText, oGui):
     try:
         plugin = __import__(pluginEntry['id'], globals(), locals())
         function = getattr(plugin, '_search')
-        function(oGui, sSearchText)
+        # Hier kommt der Begriff auch als Titel aus einer Liste an — typografische Apostrophe werden zum geraden
+        # (Begruendung in cParser.plainApostrophe)
+        function(oGui, cParser.plainApostrophe(sSearchText))
     except Exception:
         logger.error(pluginEntry['name'] + ': search failed')
         import traceback

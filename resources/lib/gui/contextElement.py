@@ -4,9 +4,7 @@
 
 class cContextElement:
     # Nur noch der Titeltraeger fuer die festen Kontextmenue-Eintraege in gui.__createContextMenu (Trailer, TMDB Info,
-    # Hoster waehlen, Weitere Quellen, Info). Site-eigene Kontextelemente gibt es seit dem 02.11.2026 nicht mehr:
-    # addContextItem hatte keinen Aufrufer, die Liste in cGuiElement blieb immer leer, und Funktion/Site/Datei/
-    # Parameter dieses Elements las niemand (02.11.2026).
+    # Hoster waehlen, Weitere Quellen); Site-eigene Kontextelemente gibt es nicht.
     def __init__(self):
         self.__sTitle = ''
 

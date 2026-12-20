@@ -3,9 +3,9 @@
 
 # Always pay attention to the translations in the menu!
 # Language selection for hosters included.
-# 2022-12-06 Heptamer - Search function reworked
-# 2026-01-29 viewIT   - Hotfix for V2 of SerienStream
-# 2026-02-02 SatBandit - Hotfix for V2 of SerienStream
+# Heptamer - Search function reworked
+# viewIT   - Hotfix for V2 of SerienStream
+# SatBandit - Hotfix for V2 of SerienStream
 
 import ast
 import xbmcgui
@@ -40,7 +40,6 @@ URL_MAIN = 'https://' + DOMAIN
 # andere wird unveraendert in Klammern angezeigt, damit auch eine kuenftige Sprache
 # lesbar in der Liste steht statt als Zahl.
 LANG_LABELS = {'Deutsch': '(DE)', 'Englisch': '(EN)', 'Ger-Sub': '(Ger-Sub)'}
-REFERER = 'https://' + DOMAIN
 URL_SERIES = URL_MAIN + '/serien'
 URL_NEW_SERIES = URL_MAIN + '/neu'
 URL_NEW_EPISODES = URL_MAIN + '/neue-episoden'
@@ -48,12 +47,12 @@ URL_POPULAR = URL_MAIN + '/beliebte-serien'
 URL_COLLECTIONS = URL_MAIN + '/sammlungen'
 URL_SEARCH = URL_MAIN + '/suche?term='
 
-PAGE_SIZE = 20  # Eintraege je Seite der selbst geschnittenen Listen (heute nur noch
-# die Trend-Listen der Startseite, showTrendSection): die Seite liefert sie komplett,
-# geblaettert wird hier. Damit ist die letzte Seitenzahl exakt bekannt, und die
-# Seitenlage "(x/y)" steht auf JEDER dieser Listen mit mehr als einer Seite am
-# Weiter-Eintrag (so entschieden am 04.09.2026: "selbst wenn es nur drei sind, wenn es
-# geht kommt es rein"). Genre-Listen blaettert seit 14.10.2026 die Seite selbst (showCatalog).
+# Reihenfolge der Sprachen im Label einer neuen Folge: deutscher Ton zuerst, dann Ger-Sub, dann Englisch
+LANG_ORDER = {'DE': 0, 'EN-DE': 1, 'EN': 2}
+
+PAGE_SIZE = 20  # Eintraege je Seite der selbst geschnittenen Listen (Trend-Listen der Startseite):
+# die Seite liefert sie komplett, geblaettert wird hier — so ist die letzte Seitenzahl bekannt und die Seitenlage
+# "(x/y)" steht an jedem Weiter-Eintrag. Genre-Listen blaettert die Seite selbst (showCatalog).
 
 
 # ---------------------------------------------------------------------------
@@ -85,12 +84,8 @@ def extractPoster(sHtml):
 
 
 def _requestUrl(sUrl):
-    # Kodiert unmittelbar vor dem Abruf (movie2k-Muster). Die Seite verlinkt
-    # einzelne Serien mit kodierten Zeichen im Pfad ('/serie/25%20Years%20of%20You',
-    # belegt am Neu-Slider) — bis zum 02.11.2026 dekodierte der Parameterweg das zu
-    # Leerzeichen und der Request brach ab. Kodiert wird NIE im Parameter, sondern nur hier;
-    # '%' bleibt in der safe-Liste, damit bereits kodierte Adressen nicht ein
-    # zweites Mal kodiert werden.
+    # Kodiert unmittelbar vor dem Abruf, NIE im Parameter: die Seite verlinkt einzelne Serien mit kodierten Zeichen
+    # im Pfad ('/serie/25%20Years%20of%20You'); '%' bleibt sicher, damit kodierte Adressen nicht doppelt kodiert werden.
     return cParser.urlEncode(sUrl, safe=':/?&=%#+')
 
 
@@ -131,19 +126,15 @@ import xbmc
 
 
 def showYearSearch():
-    """Jahr-Suche — User gibt ein Jahr ein, die Seite listet unter /jahr/YYYY.
-
-    Die Seite fuehrt selbst keine Uebersicht aller Jahre (kein /jahr, /jahre),
-    das Jahr steht dort nur als Link auf den Serien-Detailseiten. Deshalb die
-    Eingabe wie bei AniWorld. Die Ausgabe uebernimmt showCatalog: die Jahresseite
-    benutzt denselben Aufbau wie der Katalog (Container row g-3, rel=next fuer
-    die Folgeseiten), ein eigener Parser waere doppelter Code.
+    """Jahr-Suche: der Nutzer gibt ein Jahr ein, die Seite listet unter /jahr/YYYY (eine Uebersicht aller
+    Jahre fuehrt sie nicht, deshalb die Eingabe wie bei AniWorld). Die Ausgabe uebernimmt showCatalog:
+    die Jahresseite hat den Aufbau des Katalogs.
     """
     win = xbmcgui.Window(10000)
     sYear = win.getProperty('xstream.serienstream.lastYear')
     if not sYear:
         # Zahlenfeld statt Freitext, und eine verworfene Eingabe wird gemeldet
-        # statt stumm abzubrechen (gleiche Aenderung wie bei aniworld, 01.09.2026).
+        # statt stumm abzubrechen (wie bei aniworld).
         sYear = str(cGui().showNumpad(numPadTitle=cConfig().getLocalizedString(30563)) or '').strip()
         if not sYear:
             return
@@ -159,12 +150,10 @@ def showYearSearch():
 
 
 def _catalogPageInfo(sHtmlContent):
-    """Seitenlage fuer Katalog (A-Z), Jahr-Suche und Genre-Seiten. Die Seite traegt ZWEI
-    Blaetterleisten im selben Markup: die mobile nennt nur die Nachbarseiten
-    ("... 2 [3] 4 ..."), die Desktop-Leiste (class d-none ... d-sm-flex) fuehrt
-    die hoechste Seite als Link. Aktuelle Seite = aktiver Eintrag dieser Leiste.
-    Gemessen 06.09.2026: Katalog D 43, A 23, 0-9 4, Jahr 2020 32; Listen mit
-    einer Seite (X, 1965) haben keine Leiste und keinen Weiter-Eintrag."""
+    """Seitenlage fuer Katalog (A-Z), Jahr-Suche und Genre-Seiten. Die Seite traegt ZWEI Blaetterleisten:
+    die mobile nennt nur die Nachbarseiten, die Desktop-Leiste (d-none ... d-sm-flex) fuehrt die hoechste
+    Seite als Link und die aktuelle als aktiven Eintrag; einseitige Listen haben keine Leiste.
+    """
     match_bar = re.search(r'class="d-none[^"]*d-sm-flex[^"]*"([\s\S]*?)</ul>', sHtmlContent)
     if not match_bar: return ''
     aPages = re.findall(r'[?&]page=(\d+)', match_bar.group(1))
@@ -175,18 +164,19 @@ def _catalogPageInfo(sHtmlContent):
 
 
 def showCatalog(entryUrl=False):
-    """Serienliste einer Katalogseite: A-Z (/katalog/...), Jahr (/jahr/YYYY) und seit
-    14.10.2026 die Genre-Seiten (/genre/<slug>) — alle drei mit demselben Aufbau
-    (Container row g-3, Titel im h6, Bild mit alt=Titel, rel=next und zwei
-    Blaetterleisten; die Genre-Seiten 30 Serien je Seite, Abenteuer 53 Seiten am
-    14.10.2026)."""
+    """Serienliste einer Katalogseite: A-Z (/katalog/...), Jahr (/jahr/YYYY) und Genre (/genre/<slug>)
+    — alle drei mit demselben Aufbau (Container row g-3, Titel im h6, Bild mit alt=Titel, rel=next, zwei
+    Blaetterleisten).
+    """
     params = ParameterHandler()
     sUrl = entryUrl if entryUrl else params.getValue('sUrl')
 
     oRequest = cRequestHandler(_requestUrl(sUrl))
     sHtmlContent = oRequest.request()
-    if not sHtmlContent: return
     oGui = cGui()
+    if not sHtmlContent:
+        oGui.showInfo()
+        return
 
     # Bilder-Index ueber die ganze Seite: Serienname -> Bild
     dictThumbs = {}
@@ -209,7 +199,7 @@ def showCatalog(entryUrl=False):
     for sLink, sSeriesName in results:
         sSeriesName = unescape(sSeriesName).strip()
         oGuiElement = cGuiElement(sSeriesName, SITE_IDENTIFIER, 'showSeasons')
-        oGuiElement.setMediaType('tvshow')   # wie die uebrigen Serienlisten: ohne Medientyp fehlten Trailer, TMDB-Info und Weitere Quellen im Kontextmenue (Nachpruefung 29.09.2026: A-Z und Jahr, 736 Eintraege)
+        oGuiElement.setMediaType('tvshow')   # Medientyp fuer das Kontextmenue, wie die uebrigen Serienlisten
 
         sThumb = dictThumbs.get(sSeriesName, "")
 
@@ -242,10 +232,8 @@ def showCatalog(entryUrl=False):
         # nennt ihr Ende (Desktop-Leiste, siehe _catalogPageInfo).
         oGui.addNextPage(SITE_IDENTIFIER, 'showCatalog', p_next, _catalogPageInfo(sHtmlContent))
 
-    # Ohne Eintraege bleibt sonst ein leeres Verzeichnis ohne Hinweis stehen. Erreichbar
-    # ist das ueber die Jahr-Suche: einzelne fruehe Jahrgaenge sind leer (gemessen
-    # 14.10.2026: 1950 und 1954 ohne Eintrag, 1930 einer, 1955 sechs), und die Eingabe
-    # laesst bewusst alles ab 1900 zu. aniworld meldet am selben Weg bereits.
+    # Ohne Eintraege bliebe sonst ein leeres Verzeichnis ohne Hinweis stehen — erreichbar ueber die Jahr-Suche
+    # (einzelne fruehe Jahrgaenge sind leer, die Eingabe laesst bewusst alles ab 1900 zu).
     if not results:
         oGui.showInfo()
 
@@ -257,9 +245,12 @@ def showGenericMenu():
     params = ParameterHandler()
     sUrl = params.getValue('sUrl')
     sHtmlContent = cRequestHandler(_requestUrl(sUrl)).request()
-    if not sHtmlContent: return
     oGui = cGui()
+    if not sHtmlContent:
+        oGui.showInfo()
+        return
 
+    results = []
     match_bar = re.search(r'class="alphabet-bar[^"]*">([\s\S]*?)</nav>', sHtmlContent)
     if match_bar:
         results = re.findall(r'href="(/katalog/[^"]+)"[^>]*>([^<]+)</a>', match_bar.group(1))
@@ -269,18 +260,17 @@ def showGenericMenu():
             p.setParam('sName', sTitle.strip())
             oGui.addFolder(cGuiElement(sTitle.strip(), SITE_IDENTIFIER, 'showCatalog'), p)
 
+    # Ohne Buchstaben-Leiste (Seite umgebaut) der Hinweis statt eines leeren Verzeichnisses
+    if not results:
+        oGui.showInfo()
     oGui.setEndOfDirectory()
 
 
 def showGenres():
-    """Genre-Menue aus dem Genres-Block der Startseite: die /genre/-Links mit ihren
-    Namen in Seitenreihenfolge (28 am 14.10.2026). Bis zum 14.10.2026 kam die Liste
-    aus der Uebersicht /serien?by=genre — dort steht jede Serie nur EINMAL unter
-    einem Genre und ohne Bild (Abenteuer 139 Serien, je Seite 20 Detailabrufe fuer
-    die Cover). Die Genre-Seiten der Navigation (/genre/<slug>) fuehren ALLE Serien
-    des Genres mit Cover, 30 je Seite (Abenteuer 1.567, 53 Seiten), und haben den
-    Aufbau des Katalogs: ausgegeben wird ueber showCatalog, kein zweiter Parser
-    (wie die Jahr-Suche)."""
+    """Genre-Menue aus dem Genres-Block der Startseite: die /genre/-Links mit ihren Namen in Seitenreihenfolge. Die
+    Genre-Seiten fuehren ALLE Serien des Genres mit Cover und haben den Aufbau des Katalogs — ausgegeben ueber
+    showCatalog, kein zweiter Parser (wie die Jahr-Suche).
+    """
     oGui = cGui()
     sHtmlContent = cRequestHandler(URL_MAIN).request()
     if not sHtmlContent:
@@ -317,7 +307,7 @@ def showNeues():
     params = ParameterHandler()
     params.setParam('sUrl', URL_NEW_SERIES)
     oGui.addFolder(cGuiElement(cConfig().getLocalizedString(30511), SITE_IDENTIFIER, 'showNewSeries'), params)
-    # Neue Staffeln diese Woche (Block der Beliebte-Serien-Seite; so ihre Ueberschrift am 14.10.2026)
+    # Neue Staffeln diese Woche (Block der Beliebte-Serien-Seite)
     params = ParameterHandler()
     oGui.addFolder(cGuiElement(cConfig().getLocalizedString(30556), SITE_IDENTIFIER, 'showNeusteStaffel'), params)
     # Neuste Episoden
@@ -326,11 +316,14 @@ def showNeues():
     oGui.setEndOfDirectory()
 
 def showNeusteStaffel():
-    """Zeigt den Block 'Neue Staffeln diese Woche' der Beliebte-Serien-Seite (Ueberschrift
-    am 14.10.2026; gematcht wird flexibel ueber Staffel + Woche, siehe unten)."""
+    """Zeigt den Block 'Neue Staffeln diese Woche' der Beliebte-Serien-Seite (gematcht wird flexibel ueber Staffel +
+    Woche, siehe unten).
+    """
     oGui = cGui()
     sHtmlContent = cRequestHandler(URL_POPULAR, caching=True).request()
-    if not sHtmlContent: return
+    if not sHtmlContent:
+        oGui.showInfo()
+        return
     sHtmlContent = re.sub(r'\s+', ' ', sHtmlContent)
 
     # Alle H2/H3-Überschriften durchsuchen - flexibel nach "Staffel" + "Woche" matchen
@@ -351,6 +344,7 @@ def showNeusteStaffel():
     find_section = r'<(?:h2|h3)[^>]*>[^<]*' + re.escape(sTargetTitle) + r'.*?</(?:h2|h3)>(.*?)(?=<h2|<h3|$)'
     match = re.search(find_section, sHtmlContent)
 
+    iShown = 0
     if match:
         sFragment = match.group(1)
         pattern = r'href="(/serie/[^"]+)".*?<img.*?(?:data-src|src)="([^"]+)".*?alt="([^"]+)"'
@@ -365,23 +359,27 @@ def showNeusteStaffel():
             if 'data:image/gif' in sThumb: continue
 
             oGuiElement = cGuiElement(sName, SITE_IDENTIFIER, 'showSeasons')
-            oGuiElement.setMediaType('tvshow')   # wie die uebrigen Serienlisten (Nachpruefung 29.09.2026)
+            oGuiElement.setMediaType('tvshow')   # wie die uebrigen Serienlisten
             if sThumb.startswith('/'): sThumb = URL_MAIN + sThumb
             oGuiElement.setThumbnail(sThumb)
 
             p = ParameterHandler()
             p.setParam('sUrl', URL_MAIN + sSeriesLink)
             p.setParam('sName', sName)
-            p.setParam('sThumbnail', sThumb)
             oGui.addFolder(oGuiElement, p)
+            iShown += 1
 
+    if not iShown:
+        oGui.showInfo()
     oGui.setEndOfDirectory()
 
 def showMeistgesehen():
     """Zeigt 'Meistgesehen gerade' von der Beliebte-Serien-Seite."""
     oGui = cGui()
     sHtmlContent = cRequestHandler(URL_POPULAR, caching=True).request()
-    if not sHtmlContent: return
+    if not sHtmlContent:
+        oGui.showInfo()
+        return
     sHtmlContent = re.sub(r'\s+', ' ', sHtmlContent)
 
     # Alle H2/H3-Überschriften durchsuchen - flexibel nach "meistgesehen" matchen
@@ -402,6 +400,7 @@ def showMeistgesehen():
     find_section = r'<(?:h2|h3)[^>]*>[^<]*' + re.escape(sTargetTitle) + r'.*?</(?:h2|h3)>(.*?)(?=<h2|<h3|$)'
     match = re.search(find_section, sHtmlContent)
 
+    iShown = 0
     if match:
         sFragment = match.group(1)
         pattern = r'href="(/serie/[^"]+)".*?<img.*?(?:data-src|src)="([^"]+)".*?alt="([^"]+)"'
@@ -416,20 +415,22 @@ def showMeistgesehen():
             if 'data:image/gif' in sThumb: continue
 
             oGuiElement = cGuiElement(sName, SITE_IDENTIFIER, 'showSeasons')
-            oGuiElement.setMediaType('tvshow')   # wie die uebrigen Serienlisten (Nachpruefung 29.09.2026)
+            oGuiElement.setMediaType('tvshow')   # wie die uebrigen Serienlisten
             if sThumb.startswith('/'): sThumb = URL_MAIN + sThumb
             oGuiElement.setThumbnail(sThumb)
 
             p = ParameterHandler()
             p.setParam('sUrl', URL_MAIN + sSeriesLink)
             p.setParam('sName', sName)
-            p.setParam('sThumbnail', sThumb)
             oGui.addFolder(oGuiElement, p)
+            iShown += 1
 
+    if not iShown:
+        oGui.showInfo()
     oGui.setEndOfDirectory()
 
 def showNeusteEpisoden():
-    """Neuste Episoden von der dedizierten /neue-episoden Seite (Tabelle, 200 Zeilen statt 40 auf der Startseite — gemessen 14.10.2026)."""
+    """Neuste Episoden von der Seite /neue-episoden (Tabelle mit mehr Zeilen als die Startseite)."""
     oGui = cGui()
     sHtmlContent = cRequestHandler(URL_NEW_EPISODES, caching=True).request()
     if not sHtmlContent:
@@ -447,6 +448,9 @@ def showNeusteEpisoden():
         oGui.showInfo()
         return
 
+    # Eine Folge wird ein Eintrag mit allen Sprachen (wie bei AniWorld): die Seite fuehrt je Sprache eine Zeile, alle
+    # fuehren zur selben Serie
+    aOrder, dRows = [], {}
     for sLink, sTitle, sRest in results:
         sTitle = unescape(sTitle).strip()
         aBadges = [b.strip() for b in re.findall(r'bg-secondary">([^<]+)</span>', sRest)]
@@ -454,15 +458,25 @@ def showNeusteEpisoden():
         mLang = re.search(r'icon-flag-([\w-]+)', sRest)
         # exaktes Mapping, kein Substring-Check ('german' steckt auch in 'english-german' = Ger-Sub)
         sLangLabel = {'german': 'DE', 'english': 'EN', 'english-german': 'EN-DE'}.get(mLang.group(1), mLang.group(1).upper()) if mLang else ''
-        sDisplay = sTitle + (' (%s)' % sSE if sSE else '') + (' [%s]' % sLangLabel if sLangLabel else '')
+        if sLink not in dRows:
+            aOrder.append(sLink)
+            dRows[sLink] = (sTitle, sSE, [])
+        if sLangLabel and sLangLabel not in dRows[sLink][2]:
+            dRows[sLink][2].append(sLangLabel)
+
+    for sLink in aOrder:
+        sTitle, sSE, aLang = dRows[sLink]
+        aLang.sort(key=lambda x: LANG_ORDER.get(x, len(LANG_ORDER)))
+        sDisplay = sTitle + (' (%s)' % sSE if sSE else '') + (' [%s]' % ', '.join(aLang) if aLang else '')
 
         # Auf Serien-Ebene kürzen → Klick führt wie bei AniWorld zur Staffel-Auswahl
         sCleanUrl = re.sub(r'/(?:staffel-\d+/episode|filme/film)-\d+$', '', sLink)
         sFullUrl = URL_MAIN + sCleanUrl if sCleanUrl.startswith('/') else sCleanUrl
 
         oGuiElement = cGuiElement(sDisplay, SITE_IDENTIFIER, 'showSeasons')
-        oGuiElement.setMediaType('tvshow')   # Serieneintrag mit Folgenkennung; wie die uebrigen Serienlisten (Nachpruefung 29.09.2026)
-        oGuiElement.setThumbnail("DefaultVideo.png")
+        oGuiElement.setMediaType('tvshow')   # Serieneintrag mit Folgenkennung; wie die uebrigen Serienlisten
+        # Kein eigenes Bild: die Tabelle der Seite fuehrt keine Cover, gui.createListItem setzt dann das Logo der
+        # Seite wie in den uebrigen Listen.
 
         p = ParameterHandler()
         p.setParam('sUrl', sFullUrl)
@@ -473,8 +487,22 @@ def showNeusteEpisoden():
     oGui.setEndOfDirectory()
 
 def showTrends():
-    """Submenü 'Trends' - Tab-Sektionen, Discover-Blöcke + Beliebte Serien."""
+    """Submenü 'Trends' - Angesagt und Top 5 (Namen von der Startseite, wie die Angesagt-Reiter bei AniWorld),
+    Tab-Sektionen, Discover-Blöcke + Beliebte Serien."""
     oGui = cGui()
+
+    # Angesagt (Rangliste) und Top 5 je Zeitraum, nur wenn die Startseite sie fuehrt
+    sHtml = re.sub(r'\s+', ' ', cRequestHandler(URL_MAIN, caching=True).request() or '')
+    mHead = re.search(r'<h2[^>]*>\s*([^<]+?)\s*</h2>[^<]*(?:<[^>]+>[^<]*){0,4}?<div class="trend-row', sHtml)
+    if mHead:
+        params = ParameterHandler()
+        params.setParam('sSection', 'angesagt')
+        oGui.addFolder(cGuiElement(unescape(mHead.group(1)), SITE_IDENTIFIER, 'showTrendSection'), params)
+    mTop = re.search(r'<h2[^>]*>\s*([^<]+?)\s*</h2>\s*<ul class="nav[^"]*top-shows-nav', sHtml)
+    for sTarget, sTab in re.findall(r'data-target="(\w+)" type="button" role="tab">\s*([^<]+?)\s*</button>', sHtml) if mTop else []:
+        params = ParameterHandler()
+        params.setParam('sSection', 'top:' + sTarget)
+        oGui.addFolder(cGuiElement('%s \u2013 %s' % (unescape(mTop.group(1)), unescape(sTab)), SITE_IDENTIFIER, 'showTrendSection'), params)
 
     # Tab-Sektionen (section-1 bis section-3) auf der Startseite
     for sLabel, sSection in [
@@ -510,14 +538,9 @@ def showTrends():
 
 
 def showTrendSection():
-    """Zeigt eine Trend-Sektion von der Startseite.
-    sSection Format:
-      'tab:section-1'        -> Tab-Pane mit id="section-1" (Gerade im Trend etc.)
-      'discover:Suchtgefahr' -> Discover-Block mit h4 Überschrift
-    Bilder kommen aus dem Markup der Startseite (kein Detailabruf je Eintrag, Regel
-    vom 07.09.2026): die Tab-Karten fuehren ein Querformat-Bild (backdrop), die
-    Discover-Eintraege das Poster — gemessen 14.10.2026, bis dahin je Eintrag ein
-    Abruf der Detailseite (4 bis 5 je Liste).
+    """Zeigt eine Trend-Sektion der Startseite. sSection: 'tab:section-1' (Tab-Pane mit id="section-1") oder
+    'discover:Suchtgefahr' (Discover-Block mit h4-Ueberschrift). Bilder aus dem Markup der Startseite, kein
+    Detailabruf je Eintrag: Tab-Karten mit Querformat-Bild (backdrop), Discover-Eintraege mit Poster.
     """
     params   = ParameterHandler()
     sSection = params.getValue('sSection')
@@ -533,14 +556,32 @@ def showTrendSection():
     clean = []
     seen  = set()
 
-    if sSection.startswith('tab:'):
+    if sSection == 'angesagt':
+        # Rangliste „Angesagt": je Karte Titel im Link der Ueberschrift, Poster (data-src, Seitengroesse)
+        match = re.search(r'class="trend-row(.*?)(?=<h[24]|$)', sHtml, re.DOTALL)
+        for sCard in re.split(r'<article class="trend-card', match.group(1) if match else '')[1:]:
+            link = re.search(r'class="trend-title[^"]*">\s*<a href="(/serie/[^"]+)"[^>]*>\s*([^<]+?)\s*</a>', sCard)
+            if not link or link.group(1) in seen: continue
+            seen.add(link.group(1))
+            img = re.search(r'<img[^>]*data-src="([^"]+)"', sCard)
+            clean.append((_abs_url(link.group(1)), unescape(link.group(2)).strip(), _abs_url(img.group(1)) if img else ''))
+
+    elif sSection.startswith('top:'):
+        # Top 5 je Zeitraum (ul#top-shows-<today|week|month>); Vorschaubild in der Groesse der Detailseite
+        match = re.search(r'<ul id="top-shows-' + re.escape(sSection[4:]) + r'"[^>]*>(.*?)</ul>', sHtml, re.DOTALL)
+        for sEntry in re.split(r'<li\b', match.group(1) if match else '')[1:]:
+            link = re.search(r'href="(/serie/[^"]+)".*?<span class="title[^"]*">([^<]+)</span>', sEntry, re.DOTALL)
+            if not link or link.group(1) in seen: continue
+            seen.add(link.group(1))
+            img = re.search(r'<img[^>]*\ssrc="([^"]+)"', sEntry)
+            sThumb = _abs_url(img.group(1).replace('/channel/thumb/', '/channel/desktop/')) if img else ''
+            clean.append((_abs_url(link.group(1)), unescape(link.group(2)).strip(), sThumb))
+
+    elif sSection.startswith('tab:'):
         sId = sSection[4:]
         match = re.search(r'id="' + re.escape(sId) + r'"[^>]*>(.*?)(?=id="section-\d+"|</div> </div> </section>|$)', sHtml, re.DOTALL)
         if match:
-            # Je Karte (card-mini) steht das Bild (data-src, Querformat) VOR dem Link;
-            # eine Karte ohne Bild bleibt ohne. Das Querformat wird nicht an die
-            # Staffelebene gereicht — dort nimmt showSeasons das Poster der ohnehin
-            # geladenen Detailseite.
+            # Je Karte (card-mini) steht das Bild (data-src, Querformat) VOR dem Link
             for sCard in re.split(r'class="card-mini', match.group(1))[1:]:
                 link = re.search(r'href="(/serie/[^"]+)"[^>]*>.*?<h3[^>]*title="([^"]+)"', sCard, re.DOTALL)
                 if not link: continue
@@ -548,7 +589,7 @@ def showTrendSection():
                 if sLink in seen: continue
                 seen.add(sLink)
                 img = re.search(r'<img[^>]*data-src="([^"]+)"', sCard)
-                clean.append((_abs_url(sLink), unescape(link.group(2)).strip(), _abs_url(img.group(1)) if img else '', ''))
+                clean.append((_abs_url(sLink), unescape(link.group(2)).strip(), _abs_url(img.group(1)) if img else ''))
 
     elif sSection.startswith('discover:'):
         sHeading = sSection[9:]
@@ -558,10 +599,8 @@ def showTrendSection():
             sHtml, re.DOTALL
         )
         if match:
-            # Je Eintrag (li) das Poster als Vorschaugroesse (channel/thumb, 72 px);
-            # dieselbe Datei gibt es in der Groesse der Detailseite (channel/desktop):
-            # gemessen 14.10.2026 an allen 20 Eintraegen (200), bei 4 gegen die
-            # Detailseite gehalten (gleiche Adresse wie extractPoster).
+            # Je Eintrag (li) das Poster als Vorschaugroesse (channel/thumb); dieselbe Datei gibt es
+            # in der Groesse der Detailseite (channel/desktop, gleiche Adresse wie extractPoster).
             for sEntry in re.split(r'<li\b', match.group(1))[1:]:
                 link = re.search(r'href="(/serie/[^"]+)"[^>]*>.*?<span[^>]*>([^<]+)</span>', sEntry, re.DOTALL)
                 if not link: continue
@@ -570,7 +609,7 @@ def showTrendSection():
                 seen.add(sLink)
                 img = re.search(r'<img[^>]*data-src="([^"]+)"', sEntry)
                 sThumb = _abs_url(img.group(1).replace('/channel/thumb/', '/channel/desktop/')) if img else ''
-                clean.append((_abs_url(sLink), unescape(link.group(2)).strip(), sThumb, sThumb))
+                clean.append((_abs_url(sLink), unescape(link.group(2)).strip(), sThumb))
 
     if not clean:
         oGui.showInfo()
@@ -582,7 +621,7 @@ def showTrendSection():
     page_items = clean[iStart:iEnd]
     total      = len(page_items)
 
-    for sFullUrl, sTitle, sThumb, sPoster in page_items:
+    for sFullUrl, sTitle, sThumb in page_items:
         oGuiElement = cGuiElement(sTitle, SITE_IDENTIFIER, 'showSeasons')
         oGuiElement.setMediaType('tvshow')
         if sThumb:
@@ -590,7 +629,6 @@ def showTrendSection():
         p = ParameterHandler()
         p.setParam('sUrl',       sFullUrl)
         p.setParam('sName',      sTitle)
-        p.setParam('sThumbnail', sPoster)
         oGui.addFolder(oGuiElement, p, True, total)
 
     if iEnd < len(clean):
@@ -671,16 +709,16 @@ def showCollections():
         next_url = unescape(next_match.group(1))
         p = ParameterHandler()
         p.setParam('sUrl', _abs_url(next_url))
-        # Seitenlage: die Uebersicht nennt ihre Gesamtzahl ("756 Sammlungen"), und
-        # solange es eine Folgeseite gibt, ist die aktuelle Seite voll — daraus die
-        # Seitengroesse. Gemessen 04.09.2026: ceil(756/24) = 32 = das gemessene Ende,
-        # die Zahl steht auf jeder Seite (auch auf Seite 20).
+        # Seitenlage: die Uebersicht nennt ihre Gesamtzahl ("756 Sammlungen"), und solange es eine Folgeseite
+        # gibt, ist die aktuelle Seite voll — daraus die Seitengroesse.
         oTotal = re.search(r'(\d{1,5})\s*Sammlungen', sHtmlContent)
         isMatch, sPage = cParser.parseSingleResult(sUrl, r'[?&]page=(\d+)')
         oGui.addNextPage(SITE_IDENTIFIER, 'showCollections', p,
                          cGui.pageInfo(sPage if isMatch else 1,
                                        -(-int(oTotal.group(1)) // len(seen)) if (oTotal and seen) else 0))
 
+    if not seen:
+        oGui.showInfo()
     oGui.setEndOfDirectory()
 
 
@@ -734,7 +772,6 @@ def showCollectionEntries():
         p = ParameterHandler()
         p.setParam('sUrl',       sFullUrl)
         p.setParam('sName',      sTitle)
-        p.setParam('sThumbnail', sThumb)
         oGui.addFolder(oGuiElement, p, True, total)
 
     # Serverseitige Pagination falls vorhanden (große Sammlungen)
@@ -745,10 +782,8 @@ def showCollectionEntries():
         p = ParameterHandler()
         p.setParam('sUrl',  _abs_url(next_url))
         p.setParam('sName', sName)
-        # Seitenlage: die Sammlungsseite nennt ihre Gesamtzahl ("1081 Einträge"),
-        # und solange es eine Folgeseite gibt, ist die aktuelle Seite voll — daraus
-        # ergibt sich die Seitengroesse ohne feste Zahl im Code (gemessen 04.09.2026
-        # an 14 Sammlungen, ceil(Einträge/24) traf jedes gemessene Listenende).
+        # Seitenlage: die Sammlungsseite nennt ihre Gesamtzahl ("1081 Einträge"), und solange es eine Folgeseite
+        # gibt, ist die aktuelle Seite voll — daraus die Seitengroesse ohne feste Zahl im Code.
         oTotal = re.search(r'(\d{1,5})\s*Einträge', sHtmlContent)
         isMatch, sPage = cParser.parseSingleResult(sUrl, r'[?&]page=(\d+)')
         oGui.addNextPage(SITE_IDENTIFIER, 'showCollectionEntries', p,
@@ -761,10 +796,8 @@ def showCollectionEntries():
 
     
 def showNewSeries():
-    """
-    Zeigt die Kacheln 'Neu auf SerienStream' von der Startseite.
-    Sektion: class="new-shows-slider"
-    Bilder nutzen <img src="..."> (kein data-src!)
+    """Zeigt die Kacheln 'Neu auf SerienStream' der Startseite (Sektion class="new-shows-slider"; Bilder mit
+    <img src="...">, kein data-src).
     """
     oGui = cGui()
 
@@ -819,7 +852,6 @@ def showNewSeries():
         p = ParameterHandler()
         p.setParam('sUrl',       sFullUrl)
         p.setParam('sName',      sTitle)
-        p.setParam('sThumbnail', sFullThumb)
         oGui.addFolder(oGuiElement, p, True, total)
 
     oGui.setView('tvshows')
@@ -831,18 +863,17 @@ def showBeliebte(sGui=False):
     oGui = sGui if sGui else cGui()
     sHtmlContent = cRequestHandler(URL_POPULAR, caching=True).request()
     
-    if not sHtmlContent: return
+    if not sHtmlContent:
+        oGui.showInfo()
+        return
     sHtmlContent = re.sub(r'\s+', ' ', sHtmlContent)
 
-    # Find all H2 and H3 headings
-    # Diese markieren den Start jeder Sektion. Ausgenommen die Ueberschriften
-    # der CTA-Banner (popular-cta-*): das sind Hinweiskacheln der Seite ohne
-    # Serien dahinter ("Findest du nicht, wonach du suchst?") — als Sektion
-    # gelistet ergaeben sie einen leeren Menuepunkt. Gefiltert wird ueber die
-    # Klasse statt ueber den Text, damit eine Textaenderung der Seite den
-    # Filter nicht aushebelt.
+    # Alle H2- und H3-Ueberschriften markieren den Start einer Sektion. Ausgenommen die CTA-Banner (popular-cta-*):
+    # Hinweiskacheln ohne Serien dahinter, als Sektion ein leerer Menuepunkt — gefiltert ueber die Klasse, nicht den
+    # Text, damit eine Textaenderung der Seite den Filter nicht aushebelt.
     titles = re.findall(r'<(?:h2|h3)(?![^>]*popular-cta)[^>]*>(.*?)</(?:h2|h3)>', sHtmlContent)
 
+    iShown = 0
     for sTitle in titles:
         sCleanTitle = re.sub(r'<[^>]*>', '', sTitle).strip()
         # Strip special chars/emojis for submenu matching
@@ -861,7 +892,10 @@ def showBeliebte(sGui=False):
         p = ParameterHandler()
         p.setParam('sSectionTitle', sCleanTitle)
         oGui.addFolder(oGuiElement, p)
+        iShown += 1
 
+    if not iShown:
+        oGui.showInfo()
     oGui.setEndOfDirectory()
 
 def showSectionContent():
@@ -870,12 +904,15 @@ def showSectionContent():
     oGui = cGui()
     
     sHtmlContent = cRequestHandler(URL_POPULAR, caching=True).request()
-    if not sHtmlContent: return
+    if not sHtmlContent:
+        oGui.showInfo()
+        return
     sHtmlContent = re.sub(r'\s+', ' ', sHtmlContent)
 
     find_section = r'<(?:h2|h3)[^>]*>[^<]*' + re.escape(sTargetTitle) + r'.*?</(?:h2|h3)>(.*?)(?=<h2|<h3|$)'
     match = re.search(find_section, sHtmlContent)
 
+    iShown = 0
     if match:
         sFragment = match.group(1)
         pattern = r'href="(/serie/[^"]+)".*?<img.*?(?:data-src|src)="([^"]+)".*?alt="([^"]+)"'
@@ -898,16 +935,18 @@ def showSectionContent():
                 continue
 
             oGuiElement = cGuiElement(sName, SITE_IDENTIFIER, 'showSeasons')
-            oGuiElement.setMediaType('tvshow')   # wie die uebrigen Serienlisten (Nachpruefung 29.09.2026: Beliebte Genres, 96 Eintraege)
+            oGuiElement.setMediaType('tvshow')   # wie die uebrigen Serienlisten
             if sThumb.startswith('/'): sThumb = URL_MAIN + sThumb
             oGuiElement.setThumbnail(sThumb)
             
             p = ParameterHandler()
             p.setParam('sUrl', URL_MAIN + sSeriesLink)
             p.setParam('sName', sName)
-            p.setParam('sThumbnail', sThumb)
             oGui.addFolder(oGuiElement, p)
+            iShown += 1
 
+    if not iShown:
+        oGui.showInfo()
     oGui.setEndOfDirectory()
 
 def showSeasons():
@@ -919,7 +958,9 @@ def showSeasons():
     
     oGui = cGui()
     sHtmlContent = cRequestHandler(_requestUrl(sUrl), caching=True).request()
-    if not sHtmlContent: return
+    if not sHtmlContent:
+        oGui.showInfo()
+        return
 
     # 1. Serienname fixen (falls von Favoriten/Suche kommend)
     title_match = re.search(r'<title>(.*?)\s+Staffel', sHtmlContent)
@@ -947,7 +988,8 @@ def showSeasons():
         if match_desc:
             sDesc = unescape(match_desc.group(1)).strip()
 
-    # 3. Poster extrahieren
+    # 3. Poster von der Serienseite: die Listen geben ihr Bild nicht mit, sonst truege eine Folge je Weg eine andere
+    # Adresse (Kodi fuehrt Gesehen-Haken je Adresse)
     if not sThumbnail: sThumbnail = extractPoster(sHtmlContent)
 
     # 4. Staffeln finden
@@ -1000,6 +1042,8 @@ def showSeasons():
         
         oGui.addFolder(oGuiElement, p)
 
+    if not sorted_keys:
+        oGui.showInfo()
     oGui.setView('seasons')
     oGui.setEndOfDirectory()
     
@@ -1007,9 +1051,8 @@ def _episodeTitle(oMatch):
     """Folgentitel aus einem Treffer der Titelzelle, bereinigt; ohne Treffer leer."""
     if not oMatch:
         return ''
-    # Die Seite fuehrt Titel auch mit Trennstrich am Rand („| OVA | The Shape of My Happiness",
-    # Specials von Watashi no Shiawase na Kekkon, 07.10.2026) — sonst stuende „Folge 1 - | OVA | …"
-    # im Label; gleiche Bereinigung wie bei burningseries
+    # Die Seite fuehrt Titel auch mit Trennstrich am Rand („| OVA | The Shape of My Happiness") — sonst
+    # stuende „Folge 1 - | OVA | …" im Label; gleiche Bereinigung wie bei burningseries
     sTitle = unescape(oMatch.group(1)).strip().strip('|').strip()
     # [Movie]-Marker von serienstream entfernen (kein Filmtitel-Bestandteil, nur Display-Hint)
     return re.sub(r'\s*\[Movie\]\s*$', '', sTitle).strip()
@@ -1024,11 +1067,12 @@ def showEpisodes():
     # isMovieList-Erkennung analog aniworld — Listing aus Staffel-0 = Filme
     isMovieList = sUrl.endswith('/staffel-0') or sUrl.endswith('/staffel-0/')
 
-    # Die Folgenliste kommt wie jede Liste aus dem HTML-Cache (bis zum 05.11.2026 bei dieser Seite
-    # ohne Cache, ohne Grund im Code); frisch bleiben nur die Hosterliste und das Gate
+    # Die Folgenliste kommt wie jede Liste aus dem HTML-Cache; frisch bleiben nur die Hosterliste und das Gate
     oRequest = cRequestHandler(_requestUrl(sUrl))
     sHtmlContent = oRequest.request()
-    if not sHtmlContent: return
+    if not sHtmlContent:
+        cGui().showInfo()
+        return
 
     # 1. Serienname & Beschreibung
     if not sTVShowTitle or sTVShowTitle == 'False':
@@ -1066,7 +1110,7 @@ def showEpisodes():
             continue
         ep_url = link_match.group(1)
         # Deutschen Titel bevorzugen, englisch als Fallback — bei Folgen bekommt der Helfer beide:
-        # steht deutsch nur der Platzhalter „Folge N", nimmt er den englischen (seit dem 05.11.2026)
+        # steht deutsch nur der Platzhalter „Folge N", nimmt er den englischen
         ger_match = re.search(r'episode-title-ger"[^>]*title="([^"]+)"', row_content)
         eng_match = re.search(r'episode-title-eng"[^>]*title="([^"]+)"', row_content)
         ep_title = _episodeTitle(ger_match or eng_match)
@@ -1076,10 +1120,8 @@ def showEpisodes():
     oGui = cGui()
     total = len(unique_nav)
     if total == 0:
-        # Eine Staffelseite kann Zeilen ganz ohne watch-link fuehren (Episode
-        # gelistet, aber noch kein Stream — belegt an den Specials von "Die
-        # Besucher"). Der Filter oben sortiert die dann komplett aus; ohne
-        # Hinweis saehe der Nutzer nur ein leeres Verzeichnis.
+        # Eine Staffelseite kann Zeilen ganz ohne watch-link fuehren (Episode gelistet, noch kein Stream):
+        # der Filter oben sortiert sie dann komplett aus — der Hinweis statt eines leeren Verzeichnisses.
         oGui.showInfo()
         return
     
@@ -1092,7 +1134,7 @@ def showEpisodes():
         sEpNameEng = unescape(sEpNameEng)
         
         if isMovieList:
-            # Filme-Ordner (Staffel 0): Label wie bisher "Folge 1 - <Film>" — Specials, keine Folgen
+            # Filme-Ordner (Staffel 0): Label "Folge 1 - <Film>" — Specials, keine Folgen
             sDisplayTitle = "%s %s" % (cConfig().getLocalizedString(30513), sEpNr)
             if sEpName:
                 sDisplayTitle += " - %s" % sEpName
@@ -1103,9 +1145,8 @@ def showEpisodes():
         oGuiElement = cGuiElement(sDisplayTitle, SITE_IDENTIFIER, 'showHosters')
         oGuiElement.setMediaType('episode' if not isMovieList else 'movie')
         if isMovieList and sEpName:
-            # Filmtitel ohne den "Folge N - "-Vorsatz des Labels (Trailer, TMDB-Info, Weitere Quellen).
-            # Gemessen 04.09.2026 ueber 66 Filme aus 9 Serien: die Seite fuehrt konkrete Titel
-            # ("Pokémon 1 – Der Film", "El Camino - Ein Breaking Bad Film"), keine generischen.
+            # Filmtitel ohne den "Folge N - "-Vorsatz des Labels (Trailer, TMDB-Info, Weitere Quellen): die Seite
+            # fuehrt konkrete Titel ("El Camino - Ein Breaking Bad Film"), keine generischen.
             oGuiElement.addItemValue('originaltitle', sEpName)
         
         if sThumbnail: oGuiElement.setThumbnail(sThumbnail)
@@ -1147,10 +1188,8 @@ def showHosters():
         url_match = re.search(r'data-play-url="([^"]+)"', sButton)
         name_match = re.search(r'data-provider-name="([^"]+)"', sButton)
         lang_match = re.search(r'data-language-id="([^"]+)"', sButton)
-        # Die Seite liefert die Beschriftung gleich mit — im selben button-Tag steht
-        # data-language-label ("Deutsch", "Englisch", "Ger-Sub"). Die auszulesen ist
-        # zuverlaessiger, als sie aus der Nummer zu raten: kommt eine neue Sprach-ID
-        # dazu, stand hier vorher die nackte Zahl in der Liste.
+        # Die Seite liefert die Beschriftung im selben button-Tag mit (data-language-label: "Deutsch", "Englisch",
+        # "Ger-Sub") — zuverlaessiger als aus der Nummer geraten, eine neue Sprach-ID bleibt keine nackte Zahl.
         label_match = re.search(r'data-language-label="([^"]+)"', sButton)
 
         if url_match and name_match and lang_match:
@@ -1165,27 +1204,17 @@ def showHosters():
             sLanguage = cConfig().getSetting('prefLanguage')
             if sLanguage == '1' and sLang != '1': continue
             if sLanguage == '2' and sLang != '2': continue
-            # Die Seite fuehrt an den Hoster-Buttons drei Fassungen: 1 Deutsch, 2 Englisch
-            # und 3 Ger-Sub. Ihr Skript kennt dazu eine vierte ID 4 = Jap-Sub (Flagge
-            # japanese-english; gemessen 14.10.2026), an Episoden in den geprueften Serien
-            # nicht gesehen — auch die Sammlung „Anime Ger Sub" fuehrt ueberall ID 3.
-            # Ger-Sub heisst Originalton mit deutschen Untertiteln — welche Sprache der
-            # Originalton hat, sagt das Label NICHT: darunter stehen Anime (japanisch; die
-            # Sammlung „Anime Ger Sub" zaehlte am 14.10.2026 1450 Eintraege) genauso wie
-            # westliche Titel. Ger-Sub darf deshalb NICHT als japanisch durchgehen.
-            # Fuer die Einstellung Japanisch gibt es hier damit nichts — der Hinweis
-            # kommt unten ueber 'if not hosters', genau wie bei AniWorld fuer Englisch.
+            # Die Hoster-Buttons fuehren 1 Deutsch, 2 Englisch, 3 Ger-Sub (das Skript kennt noch 4 = Jap-Sub, an
+            # Episoden nicht gesehen). Ger-Sub = Originalton mit deutschen Untertiteln, welcher Ton, sagt das Label
+            # NICHT — also nicht japanisch; fuer Japanisch gibt es hier nichts, der Hinweis kommt unten.
             if sLanguage == '3': continue
 
             sLangLabel = LANG_LABELS.get(sSiteLabel, '(%s)' % sSiteLabel) if sSiteLabel \
                 else ('(DE)' if sLang == '1' else '(EN)' if sLang == '2' else sLang)
-            sQuality = '720'
-            
             hoster = {
                 'link': [sHUrl, sName], 
                 'name': sName, 
-                'displayedName': '%s [I]%s [%sp][/I]' % (sName, sLangLabel, sQuality), 
-                'quality': sQuality, 
+                'displayedName': '%s [I]%s[/I]' % (sName, sLangLabel) if sLangLabel else sName, 
                 'languageCode': sLangLabel
             }
             hosters.append(hoster)
@@ -1198,32 +1227,16 @@ def showHosters():
     return hosters
 
 def _isRedirectGate(sUrl):
-    # Die Seite schickt sporadisch ein Captcha vor den Player: /r liefert dann KEINE
-    # Weiterleitung, sondern eine kurze Seite, die dem Browser per postMessage ein
-    # frisches Token schickt ("frameBridge"). Erkennbar daran, dass die Endadresse noch
-    # auf der eigenen Domain steht statt beim Hoster.
+    # Die Seite schickt sporadisch ein Captcha vor den Player: /r liefert dann keine Weiterleitung, sondern eine
+    # Seite, die per postMessage ein frisches Token schickt ("frameBridge") — erkennbar an der Endadresse auf der
+    # eigenen Domain.
     return bool(sUrl) and DOMAIN in sUrl
 
 
 def _passRedirectGate(sPlayPath, sGateHtml=''):
-    """
-    Loest das Captcha-Gate vor dem Player und liefert die Hoster-Adresse.
-
-    Ablauf wie im Browser: die Gate-Seite haelt ein frisches Token (`t`), die
-    Episodenseite den CSRF-Token und den Turnstile-Sitekey. Beides zusammen mit dem
-    geloesten Turnstile als POST an /r — die Antwort ist ein 302 auf den Hoster.
-    Bei der harten Stufe der Seite (`turnstile_altcha`) kommt als viertes Feld
-    die lokal gerechnete Altcha-Antwort dazu.
-
-    Kopfzeilen wie Firefox: die Episodenseite setzt <meta name="referrer"
-    content="no-referrer">, deshalb gehen Gate-Seite, Altcha-Challenge und POST
-    ohne Referer hinaus, und der POST — im Browser das Formular player-prepare-form
-    mit dem Player-iframe als Ziel — traegt Origin "null" (Seite, Formular und
-    Altcha-Widget live 01.11.2026; Mitschnitt Firefox 159 de 01.11.2026). /r nahm
-    den POST so an: 302 auf den Hoster, 2 von 2 (01.11.2026).
-
-    Returns:
-        str: die Hoster-Adresse oder ''
+    """Loest das Captcha-Gate vor dem Player, Rueckgabe die Hoster-Adresse oder ''. Wie im Browser: Token `t` der
+    Gate-Seite, CSRF-Token und Turnstile-Sitekey der Episodenseite, mit dem geloesten Turnstile (harte Stufe: dazu
+    Altcha) als POST an /r -> 302 auf den Hoster. Kopfsatz nach Firefox-Mitschnitt: ohne Referer, Origin "null".
     """
     from resources.lib.captcha.captcha_helper import captcha_ready, solve_turnstile
     from resources.lib.tools import infoDialog
@@ -1254,15 +1267,9 @@ def _passRedirectGate(sPlayPath, sGateHtml=''):
         logger.error('SerienStream: Captcha-Gate ohne CSRF-Token oder Sitekey')
         return ''
 
-    # Die Seite stuft ihre Pruefung je Besucher: `turnstile` fuer normale
-    # Anschluesse, `turnstile_altcha` fuer auffaellige (Rechenzentrum, VPN —
-    # gemessen 10.09.2026: ein Privatanschluss turnstile, ein Rechenzentrums-Anschluss
-    # turnstile_altcha). Bei der harten Stufe zeigt das Gate-Skript der Seite
-    # neben dem Turnstile ein Altcha-Widget und schickt dessen Antwort als
-    # viertes Feld `altcha` mit. Altcha ist Proof-of-Work und wird lokal
-    # gerechnet, ohne Dienst und ohne Schluessel (resources/lib/captcha/
-    # local/altcha.py). Die Stufe steht im Log, damit ein Fehlschlag am
-    # Geraet der Stufe zuzuordnen ist.
+    # Die Seite stuft ihre Pruefung je Besucher: `turnstile` fuer normale Anschluesse, `turnstile_altcha` fuer
+    # auffaellige (Rechenzentrum, VPN) — dann schickt das Gate-Skript die Antwort eines Altcha-Widgets als viertes Feld
+    # mit (Proof-of-Work, lokal gerechnet in captcha/local/altcha.py). Die Stufe steht im Log.
     isTier, sTier = cParser.parseSingleResult(sPageHtml, r'data-redirect-gate-tier="([^"]+)"')
     isAltchaUrl, sAltchaUrl = cParser.parseSingleResult(sPageHtml, r'data-altcha-challenge-url="([^"]+)"')
     sTier = sTier if isTier else 'unbekannt'
@@ -1278,10 +1285,8 @@ def _passRedirectGate(sPlayPath, sGateHtml=''):
     aData = {'_token': sCsrf, 't': sToken, 'cf-turnstile-response': sCaptcha}
     if 'altcha' in sTier and isAltchaUrl:
         from resources.lib.captcha.local import solve_altcha
-        # Die Seite nennt die Challenge-Adresse absolut (gemessen 20.09.2026). Kaeme
-        # sie relativ (/api/...), wuerfe urllib beim Abruf einen ValueError — NACH dem
-        # bezahlten Turnstile, als Skriptfehler statt ueber den Weg ohne das Feld.
-        # urljoin laesst absolute Adressen unveraendert.
+        # Die Seite nennt die Challenge-Adresse absolut; kaeme sie relativ (/api/...), wuerfe urllib einen ValueError —
+        # NACH dem bezahlten Turnstile. urljoin laesst absolute Adressen unveraendert.
         sAltcha = solve_altcha(urljoin(URL_MAIN + '/', sAltchaUrl))
         if sAltcha:
             aData['altcha'] = sAltcha
@@ -1306,10 +1311,8 @@ def _passRedirectGate(sPlayPath, sGateHtml=''):
 def getHosterUrl(hUrl):
     if type(hUrl) == str: hUrl = ast.literal_eval(hUrl)
 
-    # /r ohne Referer, wie Firefox den Player-iframe laedt: die Episodenseite setzt
-    # <meta name="referrer" content="no-referrer"> (live und Mitschnitt Firefox 159 de,
-    # 01.11.2026). Der fruehere Referer = entryUrl ging als „Referer: False" hinaus —
-    # serienstream reicht keinen entryUrl-Parameter weiter.
+    # /r ohne Referer, wie Firefox den Player-iframe laedt: die Episodenseite setzt <meta name="referrer"
+    # content="no-referrer"> (live und im Firefox-Mitschnitt).
 
     # DoodStream: haengt hinter Cloudflare. Die Embed-Seite selbst zu laden loest den
     # CF-Block aus (Meldung 30829 "CloudFlare-Schutz aktiv"). Wir reichen daher nur das
@@ -1324,18 +1327,14 @@ def getHosterUrl(hUrl):
     sHtmlContent = Request.request()
     sUrl = Request.getRealUrl()
     if not sUrl:
-        # Abruf der Weiterleitung gescheitert (Timeout als Einblendung des requestHandlers,
-        # sonst Logzeile; hoster.py meldet den fehlenden Link mit „Kein Hosterlink
-        # uebergeben"). Sonst prueft der VOE-Zweig unten eine LEERE Adresse
-        # und baut aus ''.replace('', 'voe.sx') die Phantasie-Adresse 'voe.sx'; der
-        # Nutzer sah dann noch „Kein unterstuetzter Hoster" obendrauf (Log vom
-        # 10.09.2026 ueber eine langsame VPN-Route).
+        # Abruf der Weiterleitung gescheitert (Timeout als Einblendung des requestHandlers, sonst Logzeile;
+        # hoster.py meldet den fehlenden Link). Sonst pruefte der VOE-Zweig unten eine LEERE Adresse, und aus
+        # ''.replace('', 'voe.sx') wuerde die Phantasie-Adresse 'voe.sx'.
         return [{'streamUrl': '', 'resolved': False}]
 
     if _isRedirectGate(sUrl):
-        # Das Gate steht: die Endadresse ist noch unsere eigene Domain. Ohne den
-        # Durchlauf unten hat der VOE-Zweig daraus frueher eine Phantasie-Adresse
-        # gebaut (voe.sx/r?t=...), weil er die Domain blind ersetzt hat.
+        # Das Gate steht: die Endadresse ist noch unsere eigene Domain. Ohne den Durchlauf unten baute der
+        # VOE-Zweig daraus eine Phantasie-Adresse (voe.sx/r?t=...), weil er die Domain blind ersetzt.
         sUrl = _passRedirectGate(hUrl[0], sHtmlContent)
         return [{'streamUrl': sUrl, 'resolved': False}]
 
@@ -1375,16 +1374,20 @@ def SSsearch(sGui=False, sSearchText=False, iPage=1):
     if not sSearchText:
         return
 
-    # Wir bauen die URL jetzt explizit so, wie die Seite sie bei direkten Aufrufen erwartet
-    # Wichtig: Seite als Zahl mitschicken
-    sUrl = f"{URL_MAIN}/suche?term={quote_plus(str(sSearchText))}&tab=shows&page={str(iPage)}"
-
-    # Eine Folgeseite der Suche meldet Fehler nicht als Fenster: dort gilt wie beim
-    # Blaettern „Kein Eintrag gefunden" (Seite 1 meldet wie bisher).
-    oRequest = cRequestHandler(_requestUrl(sUrl), caching=True, ignoreErrors=(int(iPage) > 1))
-    sHtmlContent = oRequest.request()
+    # Die Suche nimmt den Apostroph zeichengenau, und die Titel tragen beide Formen: gefragt wird mit beiden, die
+    # Treffer kommen zusammen (found_links haelt jede Serie einmal). Seite als Zahl. Folgeseiten melden Fehler nicht
+    # als Fenster (wie beim Blaettern „Kein Eintrag gefunden"), der Abruf mit der zweiten Form meldet nie.
+    sHtmlContent = ''
+    for iForm, sForm in enumerate(cParser.apostropheForms(sSearchText)):
+        sUrl = f"{URL_MAIN}/suche?term={quote_plus(str(sForm))}&tab=shows&page={str(iPage)}"
+        oRequest = cRequestHandler(_requestUrl(sUrl), caching=True, ignoreErrors=(int(iPage) > 1 or iForm > 0))
+        sHtmlContent += ' ' + (oRequest.request() or '')
+    sHtmlContent = sHtmlContent.strip()
     
     if not sHtmlContent:
+        # leere Antwort: melden wie eine Suche ohne Treffer (unten); in der globalen Suche unterbleibt es
+        if not sGui:
+            oGui.showInfo()
         return
 
     sHtmlContent = re.sub(r'\s+', ' ', sHtmlContent)
@@ -1395,10 +1398,9 @@ def SSsearch(sGui=False, sSearchText=False, iPage=1):
 
     for sLink, sThumbnail, sTitle in aResult:
         if sLink in found_links: continue
-        # Platzhalter-Treffer werden uebersprungen, OHNE den Link als gesehen zu
-        # merken: jede Serie steht zweimal im Markup, und wuerde die Fundstelle mit
-        # dem gif-Platzhalter zuerst kommen, waere die Serie sonst komplett weg —
-        # die echte zweite Fundstelle fiele dann als Dublette durch.
+        # Platzhalter-Treffer werden uebersprungen, OHNE den Link als gesehen zu merken: jede Serie
+        # steht zweimal im Markup, und kaeme die Fundstelle mit dem gif-Platzhalter zuerst, fiele die
+        # echte zweite sonst als Dublette durch.
         if 'data:image/gif' in sThumbnail: continue
         found_links.add(sLink)
 
@@ -1413,20 +1415,12 @@ def SSsearch(sGui=False, sSearchText=False, iPage=1):
         p = ParameterHandler()
         p.setParam('sUrl', sFullUrl)
         p.setParam('sName', sTitle)
-        p.setParam('sThumbnail', sFullThumb)
-        
+
         oGui.addFolder(oGuiElement, p)
 
-    # Weiter-Eintrag nur mit Beleg: die Suchseite fuehrt rel="next" genau dann, wenn es
-    # eine Folgeseite gibt (gleiches Muster wie showCatalog und showCollections).
-    # Die frueher hier stehende Schwelle auf `total` war eine Heuristik und hat sich
-    # verzaehlt: jede Serie steht ZWEIMAL im Markup, `total` ist also die doppelte
-    # Trefferzahl. Der Eintrag erschien dadurch schon ab 10 gelisteten Serien und
-    # fuehrte bei jeder Suche mit 10-23 Treffern ins Leere.
-    # Die Adresse aus dem Link wird bewusst NICHT uebernommen — SSsearch baut sie aus
-    # Suchtext und Seitenzahl selbst, der Link dient allein als Nachweis.
-    # In der globalen Suche entfaellt der Eintrag: dort blaettert er nur EINE Seite
-    # der Sammelliste weiter (Bauform wie in den uebrigen Site-Files).
+    # Weiter-Eintrag nur mit Beleg: die Suchseite fuehrt rel="next" genau dann, wenn es eine Folgeseite gibt
+    # (`total` taugt nicht: jede Serie steht ZWEIMAL im Markup). Die Adresse baut SSsearch aus Suchtext und Seitenzahl
+    # selbst, der Link dient nur als Nachweis; in der globalen Suche entfaellt der Eintrag.
     if not sGui and re.search(r'href="[^"]+"[^>]*rel="next"', sHtmlContent):
         p = ParameterHandler()
         p.setParam('sSearchText', sSearchText)
@@ -1434,10 +1428,8 @@ def SSsearch(sGui=False, sSearchText=False, iPage=1):
         oGui.addNextPage(SITE_IDENTIFIER, 'SSsearch', p)
 
     if not sGui:
-        # Ohne Treffer bekommt der Nutzer sonst ein leeres Verzeichnis ohne jede
-        # Erklaerung — serienstream war die einzige Seite im Addon, die hier stumm
-        # blieb. In der globalen Suche
-        # unterbleibt der Hinweis, das prueft showInfo anhand des Sammel-Flags selbst.
+        # Ohne Treffer der Hinweis statt eines leeren Verzeichnisses; in der globalen Suche unterbleibt er,
+        # das prueft showInfo anhand des Sammel-Flags selbst.
         if not found_links:
             oGui.showInfo()
         oGui.setView('tvshows')

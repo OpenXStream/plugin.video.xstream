@@ -16,15 +16,6 @@
 					</dependencies>
 					<control type="toggle"/>
 				</setting>
-				<setting id="plugin_animetoast_checkDomain" type="boolean" label="30277">
-					<level>0</level>
-					<default>True</default>
-					<dependencies>
-						<dependency type="enable" operator="!is" setting="plugin_animetoast">false</dependency>
-						<dependency type="visible" operator="!is" setting="plugin_animetoast">false</dependency>
-					</dependencies>
-					<control type="toggle"/>
-				</setting>
 				<setting id="plugin_animetoast.domain" type="string" label="30278" help="">
 					<level>0</level>
 					<default/>
@@ -58,16 +49,7 @@
 					<level>0</level>
 					<default>True</default>
 					<dependencies>
-						<dependency type="enable" operator="!is" setting="plugin_aniworld">False</dependency>
-					</dependencies>
-					<control type="toggle"/>
-				</setting>
-				<setting id="plugin_aniworld_checkDomain" type="boolean" label="30277">
-					<level>0</level>
-					<default>True</default>
-					<dependencies>
 						<dependency type="enable" operator="!is" setting="plugin_aniworld">false</dependency>
-						<dependency type="visible" operator="!is" setting="plugin_aniworld">false</dependency>
 					</dependencies>
 					<control type="toggle"/>
 				</setting>
@@ -94,6 +76,43 @@
 					<control type="toggle"/>
 				</setting>
 			</group>
+			<group id="api_site" label="30727">
+				<setting id="plugin_api_site" type="boolean" label="30050" help="30411">
+					<level>0</level>
+					<default>True</default>
+					<control type="toggle"/>
+				</setting>
+				<setting id="global_search_api_site" type="boolean" label="30052">
+					<level>0</level>
+					<default>True</default>
+					<dependencies>
+						<dependency type="enable" operator="!is" setting="plugin_api_site">false</dependency>
+					</dependencies>
+					<control type="toggle"/>
+				</setting>
+				<setting id="plugin_api_site.domain" type="string" label="30278" help="">
+					<level>0</level>
+					<default/>
+					<constraints>
+						<allowempty>true</allowempty>
+					</constraints>
+					<dependencies>
+						<dependency type="enable" operator="!is" setting="plugin_api_site">false</dependency>
+						<dependency type="visible" operator="!is" setting="plugin_api_site">false</dependency>
+					</dependencies>
+					<control type="edit" format="string">
+						<heading>30278</heading>
+					</control>
+				</setting>
+				<setting id="plugin_api_site_status" type="string" label="Dummy" help="">
+					<visible>false</visible>
+					<default>true</default>
+					<constraints>
+						<allowempty>true</allowempty>
+					</constraints>
+					<control type="toggle"/>
+				</setting>
+			</group>
 			<group id="burningseries" label="30703">
 				<setting id="plugin_burningseries" type="boolean" label="30050" help="30411">
 					<level>0</level>
@@ -104,16 +123,7 @@
 					<level>0</level>
 					<default>True</default>
 					<dependencies>
-						<dependency type="enable" operator="!is" setting="plugin_burningseries">False</dependency>
-					</dependencies>
-					<control type="toggle"/>
-				</setting>
-				<setting id="plugin_burningseries_checkDomain" type="boolean" label="30277">
-					<level>0</level>
-					<default>True</default>
-					<dependencies>
 						<dependency type="enable" operator="!is" setting="plugin_burningseries">false</dependency>
-						<dependency type="visible" operator="!is" setting="plugin_burningseries">false</dependency>
 					</dependencies>
 					<control type="toggle"/>
 				</setting>
@@ -127,7 +137,9 @@
 						<dependency type="enable" operator="!is" setting="plugin_burningseries">false</dependency>
 						<dependency type="visible" operator="!is" setting="plugin_burningseries">false</dependency>
 					</dependencies>
-					<control type="edit" format="string"/>
+					<control type="edit" format="string">
+						<heading>30278</heading>
+					</control>
 				</setting>
 				<setting id="plugin_burningseries_status" type="string" label="Dummy" help="">
 					<visible>false</visible>
@@ -156,16 +168,7 @@
 					<level>0</level>
 					<default>True</default>
 					<dependencies>
-						<dependency type="enable" operator="!is" setting="plugin_einschalten">False</dependency>
-					</dependencies>
-					<control type="toggle"/>
-				</setting>
-				<setting id="plugin_einschalten_checkDomain" type="boolean" label="30277">
-					<level>0</level>
-					<default>True</default>
-					<dependencies>
 						<dependency type="enable" operator="!is" setting="plugin_einschalten">false</dependency>
-						<dependency type="visible" operator="!is" setting="plugin_einschalten">false</dependency>
 					</dependencies>
 					<control type="toggle"/>
 				</setting>
@@ -202,16 +205,7 @@
 					<level>0</level>
 					<default>True</default>
 					<dependencies>
-						<dependency type="enable" operator="!is" setting="plugin_filmo">False</dependency>
-					</dependencies>
-					<control type="toggle"/>
-				</setting>
-				<setting id="plugin_filmo_checkDomain" type="boolean" label="30277">
-					<level>0</level>
-					<default>True</default>
-					<dependencies>
 						<dependency type="enable" operator="!is" setting="plugin_filmo">false</dependency>
-						<dependency type="visible" operator="!is" setting="plugin_filmo">false</dependency>
 					</dependencies>
 					<control type="toggle"/>
 				</setting>
@@ -252,15 +246,6 @@
 					</dependencies>
 					<control type="toggle"/>
 				</setting>
-				<setting id="plugin_filmpalast_checkDomain" type="boolean" label="30277">
-					<level>0</level>
-					<default>True</default>
-					<dependencies>
-						<dependency type="enable" operator="!is" setting="plugin_filmpalast">false</dependency>
-						<dependency type="visible" operator="!is" setting="plugin_filmpalast">false</dependency>
-					</dependencies>
-					<control type="toggle"/>
-				</setting>
 				<setting id="plugin_filmpalast.domain" type="string" label="30278" help="">
 					<level>0</level>
 					<default/>
@@ -284,6 +269,43 @@
 					<control type="toggle"/>
 				</setting>
 			</group>
+			<group id="flixitv" label="30927">
+				<setting id="plugin_flixitv" type="boolean" label="30050" help="30411">
+					<level>0</level>
+					<default>True</default>
+					<control type="toggle"/>
+				</setting>
+				<setting id="global_search_flixitv" type="boolean" label="30052">
+					<level>0</level>
+					<default>True</default>
+					<dependencies>
+						<dependency type="enable" operator="!is" setting="plugin_flixitv">false</dependency>
+					</dependencies>
+					<control type="toggle"/>
+				</setting>
+				<setting id="plugin_flixitv.domain" type="string" label="30278" help="">
+					<level>0</level>
+					<default/>
+					<constraints>
+						<allowempty>true</allowempty>
+					</constraints>
+					<dependencies>
+						<dependency type="enable" operator="!is" setting="plugin_flixitv">false</dependency>
+						<dependency type="visible" operator="!is" setting="plugin_flixitv">false</dependency>
+					</dependencies>
+					<control type="edit" format="string">
+						<heading>30278</heading>
+					</control>
+				</setting>
+				<setting id="plugin_flixitv_status" type="string" label="Dummy" help="">
+					<visible>false</visible>
+					<default>true</default>
+					<constraints>
+						<allowempty>true</allowempty>
+					</constraints>
+					<control type="toggle"/>
+				</setting>
+			</group>
 			<group id="hdfilme" label="30704">
 				<setting id="plugin_hdfilme" type="boolean" label="30050" help="30411">
 					<level>0</level>
@@ -294,16 +316,7 @@
 					<level>0</level>
 					<default>True</default>
 					<dependencies>
-						<dependency type="enable" operator="!is" setting="plugin_hdfilme">False</dependency>
-					</dependencies>
-					<control type="toggle"/>
-				</setting>
-				<setting id="plugin_hdfilme_checkDomain" type="boolean" label="30277">
-					<level>0</level>
-					<default>True</default>
-					<dependencies>
 						<dependency type="enable" operator="!is" setting="plugin_hdfilme">false</dependency>
-						<dependency type="visible" operator="!is" setting="plugin_hdfilme">false</dependency>
 					</dependencies>
 					<control type="toggle"/>
 				</setting>
@@ -340,7 +353,7 @@
 					<level>0</level>
 					<default>False</default>
 					<dependencies>
-						<dependency type="enable" operator="!is" setting="plugin_internetarchive">False</dependency>
+						<dependency type="enable" operator="!is" setting="plugin_internetarchive">false</dependency>
 					</dependencies>
 					<control type="toggle"/>
 				</setting>
@@ -364,15 +377,6 @@
 					<default>True</default>
 					<dependencies>
 						<dependency type="enable" operator="!is" setting="plugin_kellerkino">false</dependency>
-					</dependencies>
-					<control type="toggle"/>
-				</setting>
-				<setting id="plugin_kellerkino_checkDomain" type="boolean" label="30277">
-					<level>0</level>
-					<default>True</default>
-					<dependencies>
-						<dependency type="enable" operator="!is" setting="plugin_kellerkino">false</dependency>
-						<dependency type="visible" operator="!is" setting="plugin_kellerkino">false</dependency>
 					</dependencies>
 					<control type="toggle"/>
 				</setting>
@@ -413,15 +417,6 @@
 					</dependencies>
 					<control type="toggle"/>
 				</setting>
-				<setting id="plugin_kinoger_checkDomain" type="boolean" label="30277">
-					<level>0</level>
-					<default>True</default>
-					<dependencies>
-						<dependency type="enable" operator="!is" setting="plugin_kinoger">false</dependency>
-						<dependency type="visible" operator="!is" setting="plugin_kinoger">false</dependency>
-					</dependencies>
-					<control type="toggle"/>
-				</setting>
 				<setting id="plugin_kinoger.domain" type="string" label="30278" help="">
 					<level>0</level>
 					<default/>
@@ -459,15 +454,6 @@
 					</dependencies>
 					<control type="toggle"/>
 				</setting>
-				<setting id="plugin_megakino_checkDomain" type="boolean" label="30277">
-					<level>0</level>
-					<default>True</default>
-					<dependencies>
-						<dependency type="enable" operator="!is" setting="plugin_megakino">false</dependency>
-						<dependency type="visible" operator="!is" setting="plugin_megakino">false</dependency>
-					</dependencies>
-					<control type="toggle"/>
-				</setting>
 				<setting id="plugin_megakino.domain" type="string" label="30278" help="">
 					<level>0</level>
 					<default/>
@@ -501,16 +487,7 @@
 					<level>0</level>
 					<default>True</default>
 					<dependencies>
-						<dependency type="enable" operator="!is" setting="plugin_moflix-stream">False</dependency>
-					</dependencies>
-					<control type="toggle"/>
-				</setting>
-				<setting id="plugin_moflix-stream_checkDomain" type="boolean" label="30277">
-					<level>0</level>
-					<default>True</default>
-					<dependencies>
 						<dependency type="enable" operator="!is" setting="plugin_moflix-stream">false</dependency>
-						<dependency type="visible" operator="!is" setting="plugin_moflix-stream">false</dependency>
 					</dependencies>
 					<control type="toggle"/>
 				</setting>
@@ -551,15 +528,6 @@
 					</dependencies>
 					<control type="toggle"/>
 				</setting>
-				<setting id="plugin_movie2k_checkDomain" type="boolean" label="30277">
-					<level>0</level>
-					<default>True</default>
-					<dependencies>
-						<dependency type="enable" operator="!is" setting="plugin_movie2k">false</dependency>
-						<dependency type="visible" operator="!is" setting="plugin_movie2k">false</dependency>
-					</dependencies>
-					<control type="toggle"/>
-				</setting>
 				<setting id="plugin_movie2k.domain" type="string" label="30278" help="">
 					<level>0</level>
 					<default/>
@@ -593,16 +561,7 @@
 					<level>0</level>
 					<default>True</default>
 					<dependencies>
-						<dependency type="enable" operator="!is" setting="plugin_netzkino">False</dependency>
-					</dependencies>
-					<control type="toggle"/>
-				</setting>
-				<setting id="plugin_netzkino_checkDomain" type="boolean" label="30277">
-					<level>0</level>
-					<default>True</default>
-					<dependencies>
 						<dependency type="enable" operator="!is" setting="plugin_netzkino">false</dependency>
-						<dependency type="visible" operator="!is" setting="plugin_netzkino">false</dependency>
 					</dependencies>
 					<control type="toggle"/>
 				</setting>
@@ -639,16 +598,7 @@
 					<level>0</level>
 					<default>True</default>
 					<dependencies>
-						<dependency type="enable" operator="!is" setting="plugin_serienstream">False</dependency>
-					</dependencies>
-					<control type="toggle"/>
-				</setting>
-				<setting id="plugin_serienstream_checkDomain" type="boolean" label="30277">
-					<level>0</level>
-					<default>True</default>
-					<dependencies>
 						<dependency type="enable" operator="!is" setting="plugin_serienstream">false</dependency>
-						<dependency type="visible" operator="!is" setting="plugin_serienstream">false</dependency>
 					</dependencies>
 					<control type="toggle"/>
 				</setting>
@@ -685,16 +635,7 @@
 					<level>0</level>
 					<default>True</default>
 					<dependencies>
-						<dependency type="enable" operator="!is" setting="plugin_streamcloud">False</dependency>
-					</dependencies>
-					<control type="toggle"/>
-				</setting>
-				<setting id="plugin_streamcloud_checkDomain" type="boolean" label="30277">
-					<level>0</level>
-					<default>True</default>
-					<dependencies>
 						<dependency type="enable" operator="!is" setting="plugin_streamcloud">false</dependency>
-						<dependency type="visible" operator="!is" setting="plugin_streamcloud">false</dependency>
 					</dependencies>
 					<control type="toggle"/>
 				</setting>
@@ -763,6 +704,14 @@
 		</category>
 		<category id="networkSettings" label="30035" help="">
 			<group id="networkSettings" label="30035">
+				<!-- Die Pruefung abzuschalten ist der Notausgang, falls sie eine Seite zu Unrecht aussperrt (etwa hinter einem
+				     Proxy, dessen Zertifikat das Geraet nicht kennt). Abrufe mit einem Schluessel (2Captcha, TMDB) pruefen
+				     auch dann -->
+				<setting id="sslVerify" type="boolean" label="30924" help="">
+					<level>0</level>
+					<default>True</default>
+					<control type="toggle"/>
+				</setting>
 				<setting id="bypassDNSlock" type="boolean" label="30025" help="">
 					<level>0</level>
 					<default>True</default>
@@ -844,11 +793,6 @@
 		</category>
 		<category id="tmdb" label="30174" help="">
 			<group id="tmdbsettings" label="30839">
-				<setting id="TMDBMETA" type="boolean" label="30004" help="">
-					<level>0</level>
-					<default>False</default>
-					<control type="toggle"/>
-				</setting>
 				<setting id="tmdb_user_api_key" type="string" label="30835" help="">
 					<level>0</level>
 					<default/>

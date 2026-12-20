@@ -1,12 +1,8 @@
 # -*- coding: utf-8 -*-
 # Python 3
 # Always pay attention to the translations in the menu!
-# Seite vollständig mit JSON erstellt (Next.js __NEXT_DATA__)
-# Browse (Startseite/Neu/Highlights/Genres): __NEXT_DATA__ JSON der Website
-# Suche: simplecache-API (liefert custom_fields mit Stream)
-# Serien: GraphQL-Backend der Seite — Staffeln und Episoden inklusive Stream-Pfad
-#         (das __NEXT_DATA__ der Serien-Detailseite fuehrt dort keine Quelle)
-# HTML-Cache: Browse und Suche (GET) ueber den normalen HTML-Cache, GraphQL (POST) wird nie gecacht
+# Browse und Suche ueber das JSON der Seite (__NEXT_DATA__, Suche ueber die simplecache-API), Serien ueber das
+# GraphQL-Backend: das __NEXT_DATA__ der Serien-Detailseite fuehrt keine Quelle. GraphQL (POST) wird nie gecacht.
 
 
 import json
@@ -41,16 +37,16 @@ URL_FRONTPAGE = URL_MAIN
 URL_CATEGORY = URL_MAIN + 'kategorie/%s'
 # Genre-Übersicht (liefert die einzelnen Genre-Kategorien)
 URL_GENRE = URL_MAIN + 'genre'
+# Serien-Seite (Reihen nur mit Serien)
+URL_SERIES = URL_MAIN + 'serien'
 # Film-Detailseite nach Slug (liefert MovieDetails mit videoSource.pmdUrl)
 URL_DETAIL = URL_MAIN + 'details/%s'
 # Suche über die simplecache-API (liefert custom_fields mit Stream)
 URL_SEARCH = 'https://api.netzkino.de.simplecache.net/capi-2.0a/search?q=%s&d=www&l=de-DE'
 # Stream-Host (pmdUrl wird angehängt)
 URL_STREAM = 'https://pmd.netzkino-seite.netzkino.de/'
-# GraphQL-Backend der Seite. Wird NUR fuer Serien gebraucht: die __NEXT_DATA__ der
-# Serien-Detailseite liefert zwar Staffeln, aber keine Episoden mit Stream-Pfad
-# (videoSource ist dort leer). Ueber diesen Endpunkt kommen Episodentitel und
-# pmdUrl in EINER Abfrage je Serie. Filme brauchen ihn nicht.
+# GraphQL-Backend der Seite, NUR fuer Serien: das __NEXT_DATA__ der Serien-Detailseite liefert Staffeln, aber
+# keine Episoden mit Stream-Pfad (videoSource leer); hier kommen Episodentitel und pmdUrl in EINER Abfrage je Serie.
 URL_GRAPHQL = 'https://data.netzkino.de/netzkino/graphql'
 
 
@@ -59,8 +55,10 @@ def load():
     xbmcgui.Window(10000).clearProperty('xstream.netzkino.lastSearchText')
     # Startseite (die Kategorie-Reihen der Seite)
     cGui().addFolder(cGuiElement(cConfig().getLocalizedString(30881), SITE_IDENTIFIER, 'showStart'))  # Startseite
+    # Serien (alle Serien der Serien-Seite in einer Liste)
+    cGui().addFolder(cGuiElement(cConfig().getLocalizedString(30511), SITE_IDENTIFIER, 'showSeries'))  # Serien
     # Genres (dynamisch)
-    cGui().addFolder(cGuiElement(cConfig().getLocalizedString(30506), SITE_IDENTIFIER, 'showGenres'))  # Genre (Hausstring, seit dem 10.09.2026 wie alle Sites)
+    cGui().addFolder(cGuiElement(cConfig().getLocalizedString(30506), SITE_IDENTIFIER, 'showGenres'))  # Genre (Hausstring wie alle Sites)
     # Suche
     cGui().addFolder(cGuiElement(cConfig().getLocalizedString(30520), SITE_IDENTIFIER, 'showSearch'))
     cGui().setEndOfDirectory()
@@ -92,11 +90,9 @@ def showStart():
 
 
 def _getNextData(sUrl, sGui=False, caching=True):
-    # Holt das __NEXT_DATA__-JSON einer Netzkino-Seite und gibt das geparste dict zurück (oder None);
-    # caching=False fuer die Hosterliste (Hoster kommen immer frisch, wie auf jeder Seite — seit dem 05.11.2026 auch hier).
-    # URL absichern: Slugs können Nicht-ASCII enthalten (z.B. "Teenie-Komödien-frontpage" mit ö).
-    # Der ParameterHandler dekodiert eingehende sUrl via parse_qsl wieder zu rohem ö -> hier am
-    # Request-Rand percent-encoden, sonst crasht http.client beim request.encode('ascii').
+    # Holt das __NEXT_DATA__-JSON einer Seite als dict (oder None); caching=False fuer die Hosterliste (immer frisch).
+    # Die Adresse wird hier am Abruf kodiert: Slugs tragen Nicht-ASCII ("Teenie-Komödien-frontpage"), der
+    # ParameterHandler liefert sie roh, und http.client scheitert sonst an request.encode('ascii').
     sUrl = cParser.urlEncode(sUrl, "%:/?#[]@!$&'()*+,;=~")  # nur Nicht-ASCII kodieren, %XX/Struktur unberührt
     oRequest = cRequestHandler(sUrl, caching=caching, ignoreErrors=(sGui is not False))
     sHtmlContent = oRequest.request()
@@ -144,10 +140,8 @@ def _getMovieNodes(oNext):
 
 
 def _getSubcategoryNodes(oNext):
-    # Liefert die Unterkategorien einer Kategorie-Seite. Beide Query-Formen
-    # abdecken: CategoryDataBySlug (Kategorie-Seiten) traegt sie unter
-    # category.subcategories, AllContent (Frontpage/Genre) unter
-    # parentCategory.subcategories.
+    # Unterkategorien einer Kategorie-Seite, beide Query-Formen: CategoryDataBySlug (Kategorie-Seiten) unter
+    # category.subcategories, AllContent (Frontpage/Genre) unter parentCategory.subcategories.
     data = _findQuery(oNext, 'CategoryDataBySlug')
     if data:
         try:
@@ -166,10 +160,9 @@ def _getSubcategoryNodes(oNext):
 
 
 def _artUrl(sUrl):
-    # Bild-Adressen der API tragen den Dateinamen roh, auch mit Leerzeichen ("Scream at the Devil_cover.jpg",
-    # gemessen 26.10.2026) — Kodi laedt eine Adresse mit Leerzeichen nicht (libcurl lehnt sie als fehlerhaft ab),
-    # kodiert kommt das Bild. Wie beim Stream-Pfad unten: reservierte Zeichen und '%' bleiben stehen, eine schon
-    # kodierte Adresse wird also nicht ein zweites Mal kodiert.
+    # Bild-Adressen der API tragen den Dateinamen roh, auch mit Leerzeichen — Kodi laedt so eine Adresse nicht
+    # (libcurl lehnt sie ab), kodiert schon. Reservierte Zeichen und '%' bleiben stehen (wie beim Stream-Pfad unten),
+    # eine kodierte Adresse wird also nicht doppelt kodiert.
     return cParser.urlEncode(sUrl, safe=":/?#[]@!$&'()*+,;=%~|") if sUrl else sUrl
 
 
@@ -192,15 +185,9 @@ def showEntries(entryUrl=False, sGui=False, sSearchText=False):
         if not sGui: oGui.showInfo()
         return
     nodes = _getMovieNodes(oNext)
-    # Die Unterbereiche einer Kategorie (Dokus: History, Wissen, Terragonia ...)
-    # kommen IMMER als Ordner vor die Filme, nicht nur wenn die Filmliste leer
-    # ist. Gemessen 01.09.2026: die Unterbereiche sind KEINE Teilmenge der
-    # Kategorieliste — Actionkino zeigt 285 Filme, seine zwoelf Unterbereiche
-    # fuehren 1.463, davon 972 nirgends sonst; Dokus fuehrte nach einem
-    # einzelnen direkten Film nur noch diesen einen Eintrag und versteckte
-    # 657 Titel. Nur die 13 Genre-Kategorien haben Unterbereiche, die Reihen
-    # der Hauptseite nicht; tiefer als eine Ebene geht die Seite nicht.
-    # Bei der Suche (sGui/sSearchText) werden keine Ordner ausgegeben.
+    # Die Unterbereiche einer Kategorie (Dokus: History, Wissen …) kommen IMMER als Ordner vor die Filme: sie sind
+    # KEINE Teilmenge der Kategorieliste und fuehren viele Titel, die nirgends sonst stehen. Nur die Genre-Kategorien
+    # haben Unterbereiche (eine Ebene). Bei der Suche (sGui/sSearchText) keine Ordner.
     subs = [] if (sGui or sSearchText) else _getSubcategoryNodes(oNext)
     if not nodes and not subs:
         if not sGui: oGui.showInfo()
@@ -280,6 +267,27 @@ def showGenres():
     oGui.setEndOfDirectory()
 
 
+def showSeries():
+    # Die Serien-Seite verteilt ihre Serien auf wenige kurze Reihen: hier alle in einer Liste, in der Reihenfolge der
+    # Seite und je Serie einmal, als Ordner wie in den Kategorien (gleiche Adresse bis zur Folge).
+    oGui = cGui()
+    oNext = _getNextData(URL_SERIES)
+    nodes, seen = [], set()
+    for cat in (_getSubcategoryNodes(oNext) if oNext else []):
+        for node in (((cat or {}).get('content') or {}).get('nodes') or []):
+            sSlug = ((node or {}).get('contentSeries') or {}).get('slug')
+            if sSlug and sSlug not in seen:
+                seen.add(sSlug)
+                nodes.append(node)
+    if not nodes:
+        oGui.showInfo()
+        return
+    for node in nodes:
+        _addSeriesFolder(oGui, node, False, len(nodes))
+    oGui.setView('tvshows')
+    oGui.setEndOfDirectory()
+
+
 def _addSeriesFolder(oGui, node, sSearchText, total):
     # Legt fuer einen contentSeries-Knoten einen Ordner an, der in die Staffelauswahl fuehrt.
     series = node.get('contentSeries') or {}
@@ -310,11 +318,9 @@ def _addSeriesFolder(oGui, node, sSearchText, total):
 
 
 def _graphql(sQuery):
-    # Fragt das GraphQL-Backend ab und gibt den 'data'-Teil zurueck (oder None).
-    # POST mit JSON-Body: addParameters waere hier wirkungslos, der Handler liest
-    # bei POST ausschliesslich data. Der Content-Type-Header muss gesetzt sein,
-    # sonst schickt der Handler form-urlencoded und die Gegenstelle antwortet mit
-    # einem Parse-Fehler.
+    # Fragt das GraphQL-Backend ab, Rueckgabe der 'data'-Teil (oder None). POST mit JSON-Body: der Handler liest
+    # bei POST nur data (addParameters waere wirkungslos), und ohne Content-Type-Header schickt er form-urlencoded
+    # und die Gegenstelle antwortet mit einem Parse-Fehler.
     oRequest = cRequestHandler(URL_GRAPHQL, caching=False, method='POST',
                                data=json.dumps({'query': sQuery}))
     oRequest.addHeaderEntry('Content-Type', 'application/json')
@@ -332,10 +338,8 @@ def _graphql(sQuery):
 
 
 def _seasonNumber(season, iIndex):
-    # Die API liefert seasonInSeries haeufig als null (bei mehrstaffligen Serien sogar
-    # durchgehend). Ohne Nummer landen alle Folgen in einem Topf und die Folgennummern
-    # kollidieren, weil jede Staffel wieder bei 1 beginnt. Deshalb der Reihe nach:
-    # gemeldete Nummer -> Zahl aus dem Staffeltitel der Seite -> Position in der Liste.
+    # seasonInSeries kommt haeufig als null (bei mehrstaffligen Serien durchgehend), ohne Nummer kollidieren die
+    # Folgennummern. Deshalb der Reihe nach: gemeldete Nummer -> Zahl aus dem Staffeltitel -> Position in der Liste.
     iSeason = season.get('seasonInSeries')
     if iSeason:
         return int(iSeason)
@@ -520,11 +524,8 @@ def showSearch():
 
 
 def _titleKey(sTitle):
-    """Vergleichsschluessel zum Entdoppeln zwischen capi und GraphQL.
-
-    Beide Quellen schreiben denselben Film leicht unterschiedlich (Bindestriche,
-    Gross-/Kleinschreibung, Sonderzeichen), deshalb wird auf Buchstaben und
-    Ziffern reduziert.
+    """Vergleichsschluessel zum Entdoppeln zwischen capi und GraphQL: beide schreiben denselben Film leicht anders
+    (Bindestriche, Gross-/Kleinschreibung, Sonderzeichen), deshalb nur Buchstaben und Ziffern.
     """
     return re.sub(r'[^0-9a-z]+', '', (sTitle or '').lower())
 
@@ -534,39 +535,39 @@ def _titleKey(sTitle):
 RETRY_PAUSE = 0.6
 
 
-def _graphqlMovieSearch(sSearchText, iLimit=50):
-    """Filme ueber das GraphQL-Backend suchen.
-
-    Ergaenzung zur capi-Suche, die eigene Katalogtitel nicht findet. Sucht im
-    TITEL (includesInsensitive) — deshalb ersetzt sie die capi nicht, sondern
-    kommt dazu: die capi durchsucht auch Beschreibungen und liefert bei
-    allgemeinen Begriffen mehr.
+def _graphqlSearch(sSearchText, iLimit=50):
+    """Filme und Serien ueber das GraphQL-Backend suchen, beides in EINER Abfrage: (Filme, Serien). Ergaenzung zur
+    capi-Suche, die eigene Katalogtitel und Serien nicht findet. Sucht nur im TITEL, deshalb kommt sie dazu statt zu
+    ersetzen (die capi durchsucht auch Beschreibungen).
     """
     if not sSearchText:
-        return []
-    # Der GraphQL-Weg ist eine ERGAENZUNG. Faellt er aus — egal wie —, muss die
-    # capi-Suche trotzdem ihre Treffer zeigen. Ohne dieses Netz reisst eine
-    # Exception hier die ganze Suchliste mit (nachgestellt: 0 statt 26 Treffer).
+        return [], []
+    # Der GraphQL-Weg ist eine ERGAENZUNG: faellt er aus — egal wie —, zeigt die capi-Suche trotzdem ihre
+    # Treffer; ohne dieses Netz risse eine Exception hier die ganze Suchliste mit.
     try:
         sSafe = str(sSearchText).replace('\\', '').replace('"', '')
+        # Serien mit denselben Feldern wie contentSeries in den Listen (_addSeriesFolder): gleiche Adresse
         sQuery = ('{allCmsMovies(filter:{title:{includesInsensitive:"%s"}} first:%d)'
-                  '{nodes{title slug productionYear videoSource{pmdUrl} coverImage{masterUrl}}}}'
-                  % (sSafe, iLimit))
+                  '{nodes{title slug productionYear coverImage{masterUrl}}}'
+                  ' allCmsSeries(filter:{title:{includesInsensitive:"%s"}} first:%d)'
+                  '{nodes{title slug productionYear longSynopsis shortSynopsis coverImage{masterUrl}'
+                  ' widescreenImage{masterUrl} headerImage24By9{masterUrl}}}}'
+                  % (sSafe, iLimit, sSafe, iLimit))
         jData = _graphql(sQuery)
         if not jData:
-            # Der Arm fiel bei einem Aussetzer bisher STILL aus — die Suche
-            # zeigte dann nur die capi-Treffer (sichtbar als 26 statt 27 bei
-            # "Joe"). Einmal mit Pause nachfassen.
+            # Bei einem Aussetzer fiele der Arm STILL aus (die Suche zeigte nur die
+            # capi-Treffer): einmal mit Pause nachfassen.
             time.sleep(RETRY_PAUSE)
             jData = _graphql(sQuery)
             if not jData:
                 logger.info('searchRetry %s: GraphQL-Arm nicht erreichbar, Suche zeigt nur capi-Treffer' % SITE_NAME)
-                return []
+                return [], []
             logger.info('searchRetry %s: GraphQL-Arm nachgeholt' % SITE_NAME)
-        return jData['allCmsMovies']['nodes'] or []
+        return ((jData.get('allCmsMovies') or {}).get('nodes') or [],
+                (jData.get('allCmsSeries') or {}).get('nodes') or [])
     except Exception:
         logger.info('[%s] GraphQL-Suche uebersprungen, capi-Treffer bleiben.' % SITE_NAME)
-        return []
+        return [], []
 
 
 def _search(oGui, sSearchText):
@@ -588,24 +589,63 @@ def _showSearchEntries(entryUrl, sGui=False, sSearchText=False):
         except ValueError:
             aPosts = []
 
-    # Die capi-Suche hat Luecken: eigene Katalogtitel wie "Crypto",
-    # "Ultimate Justice" oder "Beyond the Sky" liefert sie mit NULL Treffern,
-    # obwohl sie in "Neu bei Netzkino" stehen. Das GraphQL-Backend — dasselbe,
-    # ueber das die Serien laufen — findet sie. Umgekehrt durchsucht die capi
-    # auch Beschreibungen und findet dort mehr ("Joe" 26 gegen 3). Keiner der
-    # beiden Wege ist vollstaendig, deshalb werden BEIDE abgefragt und
-    # zusammengefuehrt statt getauscht (gemessen 31.08.2026).
-    aExtra = _graphqlMovieSearch(sSearchText) if sSearchText else []
+    # Keiner der beiden Wege ist vollstaendig: die capi-Suche liefert eigene Katalogtitel nicht ("Crypto"), findet
+    # dafuer in Beschreibungen mehr; das GraphQL-Backend findet die Titel. Deshalb werden BEIDE abgefragt und
+    # zusammengefuehrt.
+    aExtra, aSeries = _graphqlSearch(sSearchText) if sSearchText else ([], [])
+    # Die Titel der Seite tragen beide Formen des Apostrophs, und beide Wege nehmen ihn zeichengenau. Die
+    # zweite Form fragt nur der GraphQL-Weg (die capi antwortet auf einen typografischen Apostroph nicht, nur
+    # Timeouts); Doppelte faengt der Titelabgleich unten.
+    for sForm in (cParser.apostropheForms(sSearchText)[1:] if sSearchText else []):
+        aMehrFilme, aMehrSerien = _graphqlSearch(sForm)
+        aExtra = aExtra + aMehrFilme
+        aSeries = aSeries + aMehrSerien
 
-    if not aPosts and not aExtra:
+    if not aPosts and not aExtra and not aSeries:
         if not sGui: oGui.showInfo()
         return
 
-    total = len(aPosts) + len(aExtra)
+    total = len(aPosts) + len(aExtra) + len(aSeries)
+    # Serien als Ordner wie in den Listen (gleiche Adresse, gleicher Haken bis zur Folge), je Slug einmal
+    seenSeries = set()
+    for series in aSeries:
+        sSlug = str(series.get('slug') or '')
+        if sSlug and sSlug not in seenSeries:
+            seenSeries.add(sSlug)
+            _addSeriesFolder(oGui, {'contentSeries': series}, sSearchText, total)
     seen = set()
+    # Titeltreffer zuerst und in der Form der Listen (Slug, Cover und Jahr der Datenbank): derselbe Film traegt so in
+    # Suche und Liste dieselbe Adresse (Kodi fuehrt den Gesehen-Haken je Adresse). Die capi-Treffer, auch aus
+    # Beschreibungen, kommen nur fuer Titel dazu, die der GraphQL-Weg nicht kennt.
+    for m in aExtra:
+        try:
+            sTitle = str(m.get('title') or '')
+            sSlug = str(m.get('slug') or '')
+            if not sTitle or not sSlug or _titleKey(sTitle) in seen:
+                continue
+            seen.add(_titleKey(sTitle))
+            if sSlug in seenSeries:
+                # die Datenbank fuehrt jede Serie auch als Film mit demselben Slug, ohne Stream
+                continue
+            oGuiElement = cGuiElement(sTitle, SITE_IDENTIFIER, 'showHosters')
+            oGuiElement.setMediaType('movie')
+            oCover = m.get('coverImage') or {}
+            if oCover.get('masterUrl'):
+                oGuiElement.setThumbnail(_artUrl(str(oCover['masterUrl'])))
+            if m.get('productionYear'):
+                oGuiElement.setYear(str(m['productionYear']))
+            oParams = ParameterHandler()
+            oParams.setParam('sSlug', sSlug)
+            oParams.setParam('mediaType', 'movie')
+            oGui.addFolder(oGuiElement, oParams, False, total)
+        except Exception:
+            continue
+
     for item in aPosts:
         try:
             sTitle = str(item['title'])
+            if _titleKey(sTitle) in seen:
+                continue
             cf = item.get('custom_fields') or {}
             sStreaming = ''
             if cf.get('Streaming') and cf['Streaming'][0]:
@@ -638,38 +678,6 @@ def _showSearchEntries(entryUrl, sGui=False, sSearchText=False):
             params.setParam('mediaType', 'movie')
             oGui.addFolder(oGuiElement, params, False, total)
             seen.add(_titleKey(sTitle))
-        except Exception:
-            continue
-
-    # GraphQL-Treffer anhaengen, die die capi nicht geliefert hat. Aufgeloest
-    # wird ueber sSlug — den Weg kann showHosters bereits, es braucht also
-    # keinen zweiten Auflösungspfad.
-    for m in aExtra:
-        try:
-            sTitle = str(m.get('title') or '')
-            sSlug = str(m.get('slug') or '')
-            if not sTitle or not sSlug or _titleKey(sTitle) in seen:
-                continue
-            seen.add(_titleKey(sTitle))
-            oGuiElement = cGuiElement(sTitle, SITE_IDENTIFIER, 'showHosters')
-            oGuiElement.setMediaType('movie')
-            oCover = m.get('coverImage') or {}
-            if oCover.get('masterUrl'):
-                oGuiElement.setThumbnail(_artUrl(str(oCover['masterUrl'])))
-            if m.get('productionYear'):
-                oGuiElement.setYear(str(m['productionYear']))
-            oParams = ParameterHandler()
-            oVideo = m.get('videoSource') or {}
-            sPmd = str(oVideo.get('pmdUrl') or '')
-            if sPmd:
-                # ACHTUNG: die pmdUrl aus GraphQL traegt das .mp4 bereits, die
-                # der capi NICHT. Hier also nichts anhaengen, sonst entsteht
-                # ".mp4.mp4" und der Titel laesst sich nicht abspielen.
-                oParams.setParam('entryUrl', URL_STREAM + cParser.urlEncode(sPmd, safe='/'))
-            else:
-                oParams.setParam('sSlug', sSlug)
-            oParams.setParam('mediaType', 'movie')
-            oGui.addFolder(oGuiElement, oParams, False, total)
         except Exception:
             continue
 
